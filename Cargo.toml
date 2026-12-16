@@ -1,0 +1,36 @@
+[workspace]
+members = [
+    "crates/agentdiet-core",
+    "crates/agentdiet-mcp",
+    "crates/agentdiet-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+authors = ["agentdiet contributors"]
+description = "Session-Sacred AI Coding Agent storage auditor and lossless session compactor (CLI + MCP)"
+
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+color_quant = "1.1"
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+libc = "0.2"
+memchr = "2"
+png = "0.18"
+rayon = "1.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+trash = "5"
+walkdir = "2"
+zstd = "0.13"

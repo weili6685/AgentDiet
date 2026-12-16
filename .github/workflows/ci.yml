@@ -1,0 +1,44 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test-and-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build Rust release binary
+        run: cargo build --release
+
+      - name: Build macOS SwiftUI MenuBar app bundle
+        run: |
+          chmod +x scripts/build-app.sh
+          ./scripts/build-app.sh --dmg
+
+      - name: Package CLI tarball
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p dist/release-assets
+          tar -czf dist/release-assets/agentdiet-macos-arm64.tar.gz -C target/release agentdiet
+          cp dist/AgentDiet-macOS.dmg dist/release-assets/AgentDiet-macOS-arm64.dmg
+          shasum -a 256 dist/release-assets/* > dist/release-assets/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        permissions:
+          contents: write
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/release-assets/*
+          generate_release_notes: true

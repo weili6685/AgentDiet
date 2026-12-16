@@ -1,0 +1,567 @@
+use rusqlite::{Connection, OpenFlags};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use walkdir::WalkDir;
+
+use crate::protocol::{ActionKind, Finding, SafetyTier, WorktreeFinding, format_bytes};
+use crate::scanner::{dir_physical_bytes, mtime_days_ago};
+
+/// Audit Claude Code & Claude Desktop storage.
+pub fn audit_claude(home: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let claude_dir = home.join(".claude");
+    if claude_dir.exists() {
+        for (sub, label) in [
+            ("projects", "Claude Code Sessions (Session-Sacred)"),
+            ("sessions", "Claude Code Sessions Dir (Session-Sacred)"),
+        ] {
+            let p = claude_dir.join(sub);
+            if p.exists() {
+                let bytes = dir_physical_bytes(&p);
+                if bytes > 0 {
+                    let is_projects = sub == "projects";
+                    let mut evidence = vec!["Protected by Session-Sacred hard guard".into()];
+                    if is_projects {
+                        let (jsonl_cnt, _) = count_ext_bytes(&p, "jsonl");
+                        evidence.insert(0, format!("{jsonl_cnt} .jsonl session files"));
+                    }
+                    findings.push(Finding {
+                        id: format!("claude:{sub}"),
+                        provider: "claude".into(),
+                        label: label.into(),
+                        path: p,
+                        physical_bytes: bytes,
+                        tier: SafetyTier::Protected,
+                        action: if is_projects {
+                            ActionKind::CompactSessionMedia
+                        } else {
+                            ActionKind::NeverDelete
+                        },
+                        reason: if is_projects {
+                            "Local Claude Code transcripts — NEVER deleted. Use `agentdiet compact claude` to losslessly shrink embedded tool/progress screenshots while keeping user-pasted images untouched.".into()
+                        } else {
+                            "Local Claude Code transcripts — NEVER deleted.".into()
+                        },
+                        evidence,
+                    });
+                }
+            }
+        }
+
+        for sub in ["shell-snapshots", "statsig"] {
+            let p = claude_dir.join(sub);
+            if p.exists() {
+                let bytes = dir_physical_bytes(&p);
+                if bytes >= 1024 * 1024 {
+                    findings.push(Finding {
+                        id: format!("claude:{sub}"),
+                        provider: "claude".into(),
+                        label: format!("Claude Code Rebuildable Cache ({sub})"),
+                        path: p,
+                        physical_bytes: bytes,
+                        tier: SafetyTier::Safe,
+                        action: ActionKind::TrashPath,
+                        reason: "Regenerated automatically on next CLI startup.".into(),
+                        evidence: vec!["Rebuildable CLI cache".into()],
+                    });
+                }
+            }
+        }
+    }
+
+    let claude_mem = home.join(".claude-mem");
+    if claude_mem.exists() {
+        let bytes = dir_physical_bytes(&claude_mem);
+        if bytes > 0 {
+            findings.push(Finding {
+                id: "claude:claude-mem".into(),
+                provider: "claude".into(),
+                label: "Claude Memory Store (Session-Sacred)".into(),
+                path: claude_mem,
+                physical_bytes: bytes,
+                tier: SafetyTier::Protected,
+                action: ActionKind::NeverDelete,
+                reason: "Persistent Claude memory — NEVER deleted.".into(),
+                evidence: vec!["Protected by Session-Sacred hard guard".into()],
+            });
+        }
+    }
+
+    let app_support = home.join("Library/Application Support/Claude");
+    if app_support.exists() {
+        let vm_bundles = app_support.join("vm_bundles");
+        if vm_bundles.exists() {
+            let bytes = dir_physical_bytes(&vm_bundles);
+            if bytes >= 50 * 1024 * 1024 {
+                findings.push(Finding {
+                    id: "claude:vm_bundles".into(),
+                    provider: "claude".into(),
+                    label: "Claude Desktop VM Bundles".into(),
+                    path: vm_bundles,
+                    physical_bytes: bytes,
+                    tier: SafetyTier::Review,
+                    action: ActionKind::TrashPath,
+                    reason: "Local sandbox VM image for Claude Desktop; re-downloads if needed.".into(),
+                    evidence: vec!["Desktop sandbox VM".into()],
+                });
+            }
+        }
+        for cache_sub in ["Cache", "Code Cache", "GPUCache"] {
+            let p = app_support.join(cache_sub);
+            if p.exists() {
+                let bytes = dir_physical_bytes(&p);
+                if bytes >= 20 * 1024 * 1024 {
+                    findings.push(Finding {
+                        id: format!("claude:desktop_{cache_sub}"),
+                        provider: "claude".into(),
+                        label: format!("Claude Desktop {cache_sub}"),
+                        path: p,
+                        physical_bytes: bytes,
+                        tier: SafetyTier::Safe,
+                        action: ActionKind::TrashPath,
+                        reason: "Electron runtime cache; quit Claude Desktop before cleaning.".into(),
+                        evidence: vec!["Electron cache".into()],
+                    });
+                }
+            }
+        }
+    }
+
+    findings
+}
+
+/// Audit Antigravity (`~/.gemini/antigravity`) storage.
+pub fn audit_antigravity(home: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let ag_dir = home.join(".gemini/antigravity");
+
+    if ag_dir.exists() {
+        let conv = ag_dir.join("conversations");
+        if conv.exists() {
+            let bytes = dir_physical_bytes(&conv);
+            if bytes > 0 {
+                findings.push(Finding {
+                    id: "antigravity:conversations".into(),
+                    provider: "antigravity".into(),
+                    label: "Antigravity Conversations (Session-Sacred)".into(),
+                    path: conv,
+                    physical_bytes: bytes,
+                    tier: SafetyTier::Protected,
+                    action: ActionKind::NeverDelete,
+                    reason: "Local conversation history — NEVER deleted.".into(),
+                    evidence: vec!["Protected by Session-Sacred hard guard".into()],
+                });
+            }
+        }
+
+        let brain = ag_dir.join("brain");
+        if brain.exists() {
+            let bytes = dir_physical_bytes(&brain);
+            if bytes > 0 {
+                let (png_cnt, png_bytes) = count_ext_bytes(&brain, "png");
+                let (mp4_cnt, mp4_bytes) = count_ext_bytes(&brain, "mp4");
+                findings.push(Finding {
+                    id: "antigravity:brain".into(),
+                    provider: "antigravity".into(),
+                    label: "Antigravity Brain & Artifacts (Session-Sacred)".into(),
+                    path: brain,
+                    physical_bytes: bytes,
+                    tier: SafetyTier::Protected,
+                    action: ActionKind::CompactSessionMedia,
+                    reason: "Conversation artifacts & logs — NEVER deleted; external PNG/MP4 media can be losslessly quantized in-place.".into(),
+                    evidence: vec![
+                        format!("{png_cnt} .png ({}) + {mp4_cnt} .mp4 ({})", format_bytes(png_bytes), format_bytes(mp4_bytes)),
+                        "Protected by Session-Sacred hard guard".into(),
+                    ],
+                });
+            }
+        }
+
+        // Inspect each child of `scratch/` individually so active not-git experiments (e.g. digital-human) are clearly flagged!
+        let scratch = ag_dir.join("scratch");
+        if scratch.exists() {
+            if let Ok(rd) = fs::read_dir(&scratch) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    let bytes = dir_physical_bytes(&p);
+                    if bytes >= 50 * 1024 * 1024 {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        let is_git = p.join(".git").exists();
+                        let age = mtime_days_ago(&p).unwrap_or(0);
+                        findings.push(Finding {
+                            id: format!("antigravity:scratch:{name}"),
+                            provider: "antigravity".into(),
+                            label: format!("Antigravity Scratch: {name}"),
+                            path: p,
+                            physical_bytes: bytes,
+                            tier: SafetyTier::Review,
+                            action: ActionKind::TrashPath,
+                            reason: if !is_git && age <= 7 {
+                                "RECENT non-git experiment in scratch — do NOT blind-delete; review first!".into()
+                            } else {
+                                "Temporary scratch directory; confirm no unpushed work before trashing.".into()
+                            },
+                            evidence: vec![
+                                if is_git { "git repo".into() } else { "NOT a git repo".into() },
+                                format!("last modified {age}d ago"),
+                            ],
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let updater = home.join("Library/Caches/antigravity-updater");
+    if updater.exists() {
+        let bytes = dir_physical_bytes(&updater);
+        if bytes >= 10 * 1024 * 1024 {
+            findings.push(Finding {
+                id: "antigravity:updater".into(),
+                provider: "antigravity".into(),
+                label: "Antigravity Updater Cache".into(),
+                path: updater,
+                physical_bytes: bytes,
+                tier: SafetyTier::Safe,
+                action: ActionKind::TrashPath,
+                reason: "Downloaded app update packages; clean when app is idle.".into(),
+                evidence: vec!["Updater download cache".into()],
+            });
+        }
+    }
+
+    findings
+}
+
+/// Audit Cursor IDE storage (`state.vscdb` + Electron caches).
+pub fn audit_cursor(home: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let app_support = home.join("Library/Application Support/Cursor");
+    if !app_support.exists() {
+        return findings;
+    }
+
+    let state_db = app_support.join("User/globalStorage/state.vscdb");
+    if state_db.exists() {
+        let bytes = dir_physical_bytes(&state_db);
+        let mut evidence = vec!["Global Cursor SQLite state (cursorDiskKV)".into()];
+        if let Ok(conn) = Connection::open_with_flags(
+            &state_db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            let page_sz: u64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap_or(4096);
+            let pages: u64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap_or(0);
+            let free: u64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap_or(0);
+            evidence.push(format!(
+                "pages={pages}, reclaimable freelist via VACUUM={}",
+                format_bytes(free * page_sz)
+            ));
+        }
+        findings.push(Finding {
+            id: "cursor:state_vscdb".into(),
+            provider: "cursor".into(),
+            label: "Cursor Global State DB (Session-Sacred)".into(),
+            path: state_db,
+            physical_bytes: bytes,
+            tier: SafetyTier::Protected,
+            action: ActionKind::VacuumSqlite,
+            reason: "Contains Composer/Agent histories — NEVER deleted; quit Cursor and run GC/VACUUM to reclaim bloat.".into(),
+            evidence,
+        });
+    }
+
+    for sub in ["Cache", "CachedData", "Code Cache", "GPUCache"] {
+        let p = app_support.join(sub);
+        if p.exists() {
+            let bytes = dir_physical_bytes(&p);
+            if bytes >= 20 * 1024 * 1024 {
+                findings.push(Finding {
+                    id: format!("cursor:{sub}"),
+                    provider: "cursor".into(),
+                    label: format!("Cursor Electron {sub}"),
+                    path: p,
+                    physical_bytes: bytes,
+                    tier: SafetyTier::Safe,
+                    action: ActionKind::TrashPath,
+                    reason: "Rebuildable Chromium/Electron cache.".into(),
+                    evidence: vec!["Safe to clean when Cursor is closed".into()],
+                });
+            }
+        }
+    }
+
+    findings
+}
+
+/// Audit local AI model caches (HuggingFace, Ollama, LM Studio, Playwright/Puppeteer).
+pub fn audit_ai_caches(home: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let review_dirs = [
+        ("models:huggingface", "HuggingFace Model Cache", home.join(".cache/huggingface"), "Downloaded HF model weights/datasets."),
+        ("models:ollama", "Ollama Local Models", home.join(".ollama"), "Local Ollama LLM weights."),
+        ("models:lmstudio", "LM Studio Models", home.join(".lmstudio"), "Local LM Studio GGUF/MLX weights."),
+        ("agent:playwright", "Playwright Browser Binaries", home.join("Library/Caches/ms-playwright"), "Downloaded Chromium/WebKit binaries for browser agents."),
+        ("agent:puppeteer", "Puppeteer Browser Binaries", home.join(".cache/puppeteer"), "Downloaded Chromium binaries for Puppeteer."),
+    ];
+
+    for (id, label, path, reason) in review_dirs {
+        if path.exists() {
+            let bytes = dir_physical_bytes(&path);
+            if bytes >= 50 * 1024 * 1024 {
+                findings.push(Finding {
+                    id: id.into(),
+                    provider: "ai-caches".into(),
+                    label: label.into(),
+                    path,
+                    physical_bytes: bytes,
+                    tier: SafetyTier::Review,
+                    action: ActionKind::TrashPath,
+                    reason: reason.into(),
+                    evidence: vec!["Re-downloadable large AI asset cache".into()],
+                });
+            }
+        }
+    }
+
+    let safe_pkg_dirs = [
+        ("pkg:uv", "uv Python Package Cache", home.join(".cache/uv"), "Run `uv cache clean` to safely reclaim."),
+        ("pkg:npm", "npm Package Cache", home.join(".npm"), "Run `npm cache clean --force` to safely reclaim."),
+    ];
+    for (id, label, path, reason) in safe_pkg_dirs {
+        if path.exists() {
+            let bytes = dir_physical_bytes(&path);
+            if bytes >= 50 * 1024 * 1024 {
+                findings.push(Finding {
+                    id: id.into(),
+                    provider: "pkg-caches".into(),
+                    label: label.into(),
+                    path,
+                    physical_bytes: bytes,
+                    tier: SafetyTier::Safe,
+                    action: ActionKind::OfficialCommand,
+                    reason: reason.into(),
+                    evidence: vec!["Official package manager cache".into()],
+                });
+            }
+        }
+    }
+
+    findings
+}
+
+/// Semantically audit linked git worktrees under `roots` (depth <= 3).
+/// Classifies PRUNABLE and CLEAN+PUSHED worktrees as Safe; DIRTY or unpushed as Review.
+pub fn audit_worktrees(roots: &[PathBuf]) -> Vec<WorktreeFinding> {
+    let mut results = Vec::new();
+    let mut visited_repos = std::collections::HashSet::new();
+
+    for root in roots {
+        if !root.exists() {
+            continue;
+        }
+        for entry in WalkDir::new(root)
+            .max_depth(3)
+            .follow_links(false)
+            .into_iter()
+            .flatten()
+        {
+            if !entry.file_type().is_dir() {
+                continue;
+            }
+            let repo = entry.path();
+            // Only treat real main `.git` directories (not worktree `.git` pointer files) as roots
+            if !repo.join(".git").is_dir() {
+                continue;
+            }
+            if !visited_repos.insert(repo.to_path_buf()) {
+                continue;
+            }
+
+            let Ok(out) = Command::new("git")
+                .args(["-C", &repo.to_string_lossy(), "worktree", "list", "--porcelain"])
+                .output()
+            else {
+                continue;
+            };
+            if !out.status.success() {
+                continue;
+            }
+
+            let text = String::from_utf8_lossy(&out.stdout);
+            let blocks = parse_worktree_porcelain(&text);
+            // Skip index 0 (main worktree)
+            for wt in blocks.into_iter().skip(1) {
+                let wt_path = PathBuf::from(&wt.path);
+                let exists = wt_path.exists();
+                let physical_bytes = if exists { dir_physical_bytes(&wt_path) } else { 0 };
+                let (dirty_files, ahead_commits) = if exists {
+                    inspect_git_worktree_state(&wt_path)
+                } else {
+                    (0, None)
+                };
+
+                let (tier, reason) = if wt.prunable && !exists {
+                    (
+                        SafetyTier::Safe,
+                        "Prunable stale worktree metadata (directory already gone); run `git worktree prune`.".into(),
+                    )
+                } else if dirty_files == 0 && ahead_commits == Some(0) {
+                    (
+                        SafetyTier::Safe,
+                        "Clean worktree with 0 unpushed commits; safe to remove via `git worktree remove`.".into(),
+                    )
+                } else if dirty_files > 0 {
+                    (
+                        SafetyTier::Review,
+                        format!("DIRTY worktree ({dirty_files} uncommitted/untracked files) — DO NOT auto-delete."),
+                    )
+                } else {
+                    (
+                        SafetyTier::Review,
+                        "No upstream tracking branch or has unpushed commits — review before removing.".into(),
+                    )
+                };
+
+                results.push(WorktreeFinding {
+                    repo_path: repo.to_path_buf(),
+                    worktree_path: wt_path,
+                    branch: wt.branch,
+                    prunable: wt.prunable,
+                    dirty_files,
+                    ahead_commits,
+                    physical_bytes,
+                    tier,
+                    reason,
+                });
+            }
+        }
+    }
+
+    results.sort_by(|a, b| b.physical_bytes.cmp(&a.physical_bytes));
+    results
+}
+
+#[derive(Default)]
+struct RawWorktree {
+    path: String,
+    branch: String,
+    prunable: bool,
+}
+
+fn parse_worktree_porcelain(text: &str) -> Vec<RawWorktree> {
+    let mut out = Vec::new();
+    let mut cur: Option<RawWorktree> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if let Some(w) = cur.take() {
+                out.push(w);
+            }
+            continue;
+        }
+        if let Some(p) = trimmed.strip_prefix("worktree ") {
+            if let Some(w) = cur.take() {
+                out.push(w);
+            }
+            cur = Some(RawWorktree {
+                path: p.to_string(),
+                branch: "(detached)".to_string(),
+                prunable: false,
+            });
+        } else if let Some(b) = trimmed.strip_prefix("branch ") {
+            if let Some(w) = cur.as_mut() {
+                w.branch = b.strip_prefix("refs/heads/").unwrap_or(b).to_string();
+            }
+        } else if trimmed.starts_with("prunable") {
+            if let Some(w) = cur.as_mut() {
+                w.prunable = true;
+            }
+        }
+    }
+    if let Some(w) = cur {
+        out.push(w);
+    }
+    out
+}
+
+fn inspect_git_worktree_state(wt_path: &Path) -> (usize, Option<usize>) {
+    let dirty = Command::new("git")
+        .args(["-C", &wt_path.to_string_lossy(), "status", "--porcelain"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count()
+        })
+        .unwrap_or(1);
+
+    let ahead = Command::new("git")
+        .args([
+            "-C",
+            &wt_path.to_string_lossy(),
+            "rev-list",
+            "--count",
+            "@{u}..HEAD",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<usize>().ok());
+
+    (dirty, ahead)
+}
+
+fn count_ext_bytes(root: &Path, ext: &str) -> (usize, u64) {
+    let mut cnt = 0;
+    let mut bytes = 0;
+    for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
+        if entry.file_type().is_file()
+            && entry
+                .path()
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case(ext))
+                .unwrap_or(false)
+        {
+            cnt += 1;
+            bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+        }
+    }
+    (cnt, bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_dirty_vs_prunable_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("demo-repo");
+        fs::create_dir_all(&repo).unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+        assert!(Command::new("git").args(["config", "user.email", "test@example.com"]).current_dir(&repo).status().unwrap().success());
+        assert!(Command::new("git").args(["config", "user.name", "Tester"]).current_dir(&repo).status().unwrap().success());
+        fs::write(repo.join("README.md"), "hi\n").unwrap();
+        assert!(Command::new("git").args(["add", "."]).current_dir(&repo).status().unwrap().success());
+        assert!(Command::new("git").args(["commit", "-q", "-m", "init"]).current_dir(&repo).status().unwrap().success());
+
+        let wt_dirty = dir.path().join("wt-dirty");
+        assert!(Command::new("git")
+            .args(["worktree", "add", "-q", "-b", "feat/dirty", &wt_dirty.to_string_lossy()])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+        fs::write(wt_dirty.join("uncommitted.txt"), "wip").unwrap();
+
+        let found = audit_worktrees(&[dir.path().to_path_buf()]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].dirty_files, 1);
+        assert_eq!(found[0].tier, SafetyTier::Review);
+    }
+}

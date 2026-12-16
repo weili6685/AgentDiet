@@ -1,0 +1,9 @@
+/target
+/dist
+**/*.rs.bk
+*.dmg
+*.DS_Store
+apps/AgentDietMenuBar/.build
+apps/AgentDietMenuBar/.swiftpm
+.agentdiet-backups
+.agentdiet-archive
