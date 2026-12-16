@@ -4,33 +4,39 @@ import SwiftUI
 struct DietTab: View {
     @Bindable var state: AppState
     @State private var showApplyConfirm = false
+    private var l: L10n { state.l10n }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 11) {
                 providerPicker
-                tierCards
-                guardToggles
-                if state.mode == .archive {
-                    archiveDirRow
+                if state.provider == .cursor {
+                    cursorInfoCard
+                } else {
+                    tierCards
+                    guardToggles
+                    if state.mode == .archive {
+                        archiveDirRow
+                    }
                 }
                 projectionCard
                 actionButtons
+                if let rep = state.compactReport, rep.bytesSaved > 0 {
+                    shareCardBar
+                }
             }
             .padding(14)
         }
         .onChange(of: state.provider) { _, _ in state.refreshDemoProjection() }
         .onChange(of: state.mode) { _, _ in state.refreshDemoProjection() }
         .onChange(of: state.skipRecent14Days) { _, _ in state.refreshDemoProjection() }
-        .alert("Apply Lossless Session Diet?", isPresented: $showApplyConfirm) {
-            Button("Cancel", role: .cancel) {}
-            Button("Apply Now", role: .destructive) {
+        .alert(l.applyAlertTitle, isPresented: $showApplyConfirm) {
+            Button(l.cancelBtn, role: .cancel) {}
+            Button(l.confirmApplyBtn, role: .destructive) {
                 Task { await state.runCompact(apply: true) }
             }
         } message: {
-            Text(
-                "Make sure \(state.provider.displayName) is closed first.\n\n100% of conversation text is SHA-256 verified, and full SHA-256 restore manifests are saved automatically."
-            )
+            Text(l.applyAlertMessage(state.provider.displayName))
         }
     }
 
@@ -44,8 +50,34 @@ struct DietTab: View {
         .labelsHidden()
     }
 
+    private var cursorInfoCard: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "cylinder.split.1x2.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(.blue)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(l.cursorExplainerTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(l.cursorExplainerBody)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.blue.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.blue.opacity(0.24), lineWidth: 1)
+                )
+        )
+    }
+
     private var tierCards: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 6) {
             ForEach(CompactTierMode.allCases) { tier in
                 let selected = state.mode == tier
                 Button {
@@ -59,9 +91,9 @@ struct DietTab: View {
                             .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text(tier.title)
+                                Text(l.tierTitle(tier))
                                     .font(.system(size: 12, weight: .semibold))
-                                Text(tier.badge)
+                                Text(l.tierBadge(tier))
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1.5)
@@ -72,13 +104,13 @@ struct DietTab: View {
                                     )
                                     .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                             }
-                            Text(tier.subtitle)
+                            Text(l.tierSubtitle(tier))
                                 .font(.system(size: 10))
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
                     }
-                    .padding(9)
+                    .padding(8.5)
                     .background(
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .fill(selected ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.03))
@@ -100,7 +132,7 @@ struct DietTab: View {
                     Image(systemName: "photo.badge.checkmark")
                         .foregroundStyle(.blue)
                         .font(.system(size: 11))
-                    Text("Keep my pasted screenshots 100% original")
+                    Text(l.togglePreserveUser)
                         .font(.system(size: 11))
                 }
             }
@@ -112,7 +144,7 @@ struct DietTab: View {
                     Image(systemName: "calendar.badge.clock")
                         .foregroundStyle(.orange)
                         .font(.system(size: 11))
-                    Text("Skip active threads from last 14 days")
+                    Text(l.toggleSkip14d)
                         .font(.system(size: 11))
                 }
             }
@@ -125,7 +157,7 @@ struct DietTab: View {
                         Image(systemName: "cylinder.split.1x2")
                             .foregroundStyle(.purple)
                             .font(.system(size: 11))
-                        Text("Compact thread_history_1.sqlite + VACUUM")
+                        Text(l.toggleSqlite)
                             .font(.system(size: 11))
                     }
                 }
@@ -133,7 +165,7 @@ struct DietTab: View {
                 .controlSize(.mini)
             }
         }
-        .padding(10)
+        .padding(9.5)
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(Color.primary.opacity(0.035))
@@ -145,13 +177,13 @@ struct DietTab: View {
             Image(systemName: "externaldrive.fill")
                 .foregroundStyle(.indigo)
                 .font(.system(size: 11))
-            Text(state.customArchiveDir.isEmpty ? "Default: ~/.agentdiet-archive/" : state.customArchiveDir)
+            Text(state.customArchiveDir.isEmpty ? l.defaultArchiveHint : state.customArchiveDir)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
-            Button("Choose...") {
+            Button(l.chooseFolder) {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true
                 panel.canChooseFiles = false
@@ -176,7 +208,7 @@ struct DietTab: View {
                     HStack {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Running SHA-256 verified \(state.mode.title) diet...")
+                        Text(l.runningDietText(state.provider == .cursor ? "VACUUM" : l.tierTitle(state.mode)))
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     if state.isDemoMode {
@@ -208,21 +240,19 @@ struct DietTab: View {
                         .background(Capsule().fill(Color.green.opacity(0.16)))
                 }
 
-                Text(
-                    rep.dryRun
-                        ? "Projected savings: \(formatBytes(rep.bytesSaved)) across \(rep.filesModified) sessions (Dry-Run)"
-                        : "Freed \(formatBytes(rep.bytesSaved)) across \(rep.filesModified) sessions — 100% text verified"
-                )
-                .font(.system(size: 10.5))
-                .foregroundStyle(rep.dryRun ? Color.secondary : Color.green)
+                Text(l.projectedLine(saved: formatBytes(rep.bytesSaved), files: rep.filesModified, dryRun: rep.dryRun))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(rep.dryRun ? Color.secondary : Color.green)
 
-                HStack(spacing: 6) {
-                    pillTag("User Kept: \(rep.userImagesPreserved)", color: .blue)
-                    pillTag("Dupes 1×1: \(rep.compactedImagesStripped)", color: .purple)
-                    pillTag("Agent: \(rep.agentImagesCompacted)", color: .orange)
+                if rep.provider != "cursor" {
+                    HStack(spacing: 6) {
+                        pillTag(l.userKeptPill(rep.userImagesPreserved), color: .blue)
+                        pillTag(l.dupesStrippedPill(rep.compactedImagesStripped), color: .purple)
+                        pillTag(l.agentMediaPill(rep.agentImagesCompacted), color: .orange)
+                    }
                 }
             } else {
-                Text("Click Preview (Dry-Run) to calculate exact lossless savings without touching disk.")
+                Text(l.emptyProjectionHint)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -253,7 +283,7 @@ struct DietTab: View {
             Button {
                 Task { await state.runCompact(apply: false) }
             } label: {
-                Label("Preview (Dry-Run)", systemImage: "magnifyingglass")
+                Label(l.previewBtn, systemImage: "magnifyingglass")
                     .font(.system(size: 11.5, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
@@ -268,7 +298,7 @@ struct DietTab: View {
                     showApplyConfirm = true
                 }
             } label: {
-                Label("Run Diet (Apply)", systemImage: "sparkles")
+                Label(l.applyBtn, systemImage: "sparkles")
                     .font(.system(size: 11.5, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
@@ -276,6 +306,31 @@ struct DietTab: View {
             .buttonStyle(.borderedProminent)
             .tint(.blue)
             .disabled(state.isCompacting)
+        }
+    }
+
+    private var shareCardBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                state.copyShareCard()
+            } label: {
+                Label(l.copyShareCardBtn, systemImage: "photo.on.rectangle.angled")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3)
+            }
+            .buttonStyle(.bordered)
+            .tint(.cyan)
+
+            Button {
+                state.saveShareCard()
+            } label: {
+                Label(l.saveShareCardBtn, systemImage: "square.and.arrow.down")
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+            }
+            .buttonStyle(.bordered)
         }
     }
 }

@@ -49,6 +49,10 @@ fn normalize_path(path: &Path) -> String {
 /// Returns true if the given path falls inside a Session-Sacred / protected area.
 pub fn is_session_sacred(path: &Path) -> bool {
     let norm = normalize_path(path);
+    // Allow trashing legacy Cursor `state.vscdb.backup` while keeping `state.vscdb` (+ WAL/SHM) strictly sacred.
+    if norm.ends_with("/application support/cursor/user/globalstorage/state.vscdb.backup") {
+        return false;
+    }
     SACRED_PATH_MARKERS
         .iter()
         .any(|marker| norm.contains(marker))

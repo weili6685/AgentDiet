@@ -78,12 +78,14 @@ struct AuditReport: Codable, Sendable {
 enum CompactProvider: String, CaseIterable, Identifiable, Sendable {
     case codex
     case claude
+    case cursor
 
     var id: String { rawValue }
     var displayName: String {
         switch self {
         case .codex: return "Codex"
         case .claude: return "Claude Code"
+        case .cursor: return "Cursor"
         }
     }
 }
@@ -249,7 +251,7 @@ enum DemoFixtures {
         let codexSessBytes: UInt64 = afterDiet ? UInt64(4.31 * Double(gb)) : UInt64(31.59 * Double(gb))
         let codexDbBytes: UInt64 = afterDiet ? UInt64(1.42 * Double(gb)) : UInt64(5.93 * Double(gb))
         let claudeBytes: UInt64 = afterDiet ? UInt64(0.38 * Double(gb)) : UInt64(4.85 * Double(gb))
-        let cursorBytes: UInt64 = UInt64(2.14 * Double(gb))
+        let cursorBytes: UInt64 = afterDiet ? UInt64(0.56 * Double(gb)) : UInt64(2.14 * Double(gb))
 
         let findings: [Finding] = [
             Finding(
@@ -520,6 +522,63 @@ enum DemoFixtures {
                         compactedImagesStripped: 240,
                         agentImagesCompacted: 78,
                         lineageRemapped: nil,
+                        textHashVerified: true,
+                        modified: true
+                    ),
+                ]
+            )
+        case .cursor:
+            let orig: UInt64 = UInt64(2.14 * Double(gb))
+            let comp: UInt64 = UInt64(0.56 * Double(gb))
+            return CompactReport(
+                provider: "cursor",
+                mode: "vacuum",
+                dryRun: dryRun,
+                preserveUserImages: true,
+                olderThanDays: nil,
+                filesScanned: 2,
+                filesSkippedRecent: 0,
+                filesModified: 2,
+                originalBytes: orig,
+                compactedBytes: comp,
+                bytesSaved: orig - comp,
+                userImagesPreserved: 0,
+                compactedImagesStripped: 0,
+                agentImagesCompacted: 0,
+                sqliteBeforeBytes: UInt64(1.28 * Double(gb)),
+                sqliteAfterBytes: comp,
+                sqliteRowsCompacted: 184320,
+                sqliteProjectionUpdated: 0,
+                backupManifest: !dryRun ? "~/Library/Application Support/Cursor/.../restore_manifest.json" : nil,
+                archiveManifest: nil,
+                archiveUniqueBlobs: 0,
+                archiveBlobBytes: 0,
+                outcomes: [
+                    FileCompactOutcome(
+                        path: "state.vscdb.backup",
+                        originalBytes: UInt64(0.86 * Double(gb)),
+                        compactedBytes: 0,
+                        imagesTotal: 0,
+                        imagesUnique: 0,
+                        rawB64Images: 0,
+                        userImagesPreserved: 0,
+                        compactedImagesStripped: 0,
+                        agentImagesCompacted: 0,
+                        lineageRemapped: "stale backup -> Trash",
+                        textHashVerified: true,
+                        modified: true
+                    ),
+                    FileCompactOutcome(
+                        path: "state.vscdb",
+                        originalBytes: UInt64(1.28 * Double(gb)),
+                        compactedBytes: comp,
+                        imagesTotal: 0,
+                        imagesUnique: 0,
+                        rawB64Images: 0,
+                        userImagesPreserved: 0,
+                        compactedImagesStripped: 0,
+                        agentImagesCompacted: 0,
+                        lineageRemapped: "VACUUM freelist=184320 pages",
                         textHashVerified: true,
                         modified: true
                     ),

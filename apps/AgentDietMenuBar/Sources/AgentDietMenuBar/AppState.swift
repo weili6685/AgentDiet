@@ -21,7 +21,14 @@ enum MainTab: String, CaseIterable, Identifiable {
 @Observable
 final class AppState {
     var selectedTab: MainTab = .overview
+    var language: AppLanguage = .systemDefault
     var isDemoMode: Bool = ProcessInfo.processInfo.environment["AGENTDIET_DEMO"] == "1"
+
+    var l10n: L10n { L10n(lang: language) }
+
+    func toggleLanguage() {
+        language = (language == .zh) ? .en : .zh
+    }
 
     // Audit state
     var auditReport: AuditReport?
@@ -135,9 +142,13 @@ final class AppState {
             if apply {
                 demoApplied = true
                 auditReport = DemoFixtures.auditReport(afterDiet: true)
-                statusBanner = "Demo Diet complete — 100% text & 2,287 user originals intact!"
+                statusBanner = language == .zh
+                    ? "演示瘦身完成 — 100% 对话文本与 2,287 张用户原图零损伤！"
+                    : "Demo Diet complete — 100% text & 2,287 user originals intact!"
             } else {
-                statusBanner = "Dry-run projection ready — zero files modified."
+                statusBanner = language == .zh
+                    ? "只读预览已生成 — 未修改任何磁盘文件。"
+                    : "Dry-run projection ready — zero files modified."
             }
             compactReport = DemoFixtures.compactReport(
                 provider: provider,
@@ -163,11 +174,15 @@ final class AppState {
             )
             compactReport = report
             if apply {
-                statusBanner = "Freed \(formatBytes(report.bytesSaved)) across \(report.filesModified) session(s) — SHA-256 verified."
+                statusBanner = language == .zh
+                    ? "已释放 \(formatBytes(report.bytesSaved))（\(report.filesModified) 个文件）— SHA-256 校验通过"
+                    : "Freed \(formatBytes(report.bytesSaved)) across \(report.filesModified) file(s) — SHA-256 verified."
                 manifests = CLIRunner.discoverLocalManifests()
                 await refreshAudit()
             } else {
-                statusBanner = "Dry-run complete: can free \(formatBytes(report.bytesSaved)) with 0 text loss."
+                statusBanner = language == .zh
+                    ? "只读预览完成：预计释放 \(formatBytes(report.bytesSaved))，对话零丢失"
+                    : "Dry-run complete: can free \(formatBytes(report.bytesSaved)) with 0 text loss."
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -189,6 +204,24 @@ final class AppState {
             await refreshAudit()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    func copyShareCard() {
+        guard let report = compactReport else { return }
+        if ShareCardExporter.copyToPasteboard(report: report, lang: language) {
+            statusBanner = language == .zh
+                ? "2× Retina 减重战报图已复制到剪贴板，可直接粘贴到小红书 / X / 微信！"
+                : "2× Retina Share Card copied to clipboard — ready to paste!"
+        }
+    }
+
+    func saveShareCard() {
+        guard let report = compactReport else { return }
+        if let url = ShareCardExporter.saveToDisk(report: report, lang: language) {
+            statusBanner = language == .zh
+                ? "战报图已保存：\(url.lastPathComponent)"
+                : "Saved Share Card: \(url.lastPathComponent)"
         }
     }
 

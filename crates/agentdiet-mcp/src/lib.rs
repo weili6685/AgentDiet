@@ -1,5 +1,6 @@
 use agentdiet_core::claude::compact_claude;
 use agentdiet_core::codex::compact_codex;
+use agentdiet_core::cursor::compact_cursor;
 use agentdiet_core::protocol::{CompactMode, CompactOptions, format_bytes};
 use agentdiet_core::providers::audit_worktrees;
 use agentdiet_core::{default_worktree_roots, run_audit};
@@ -238,6 +239,20 @@ fn tool_definitions() -> Value {
                 },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "propose_cursor_compaction",
+            "description": "Run a strictly DRY-RUN inspection of Cursor IDE state.vscdb freelist bloat and legacy state.vscdb.backup. Returns exact projected VACUUM savings and CLI command. Never modifies disk.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cursor_dir": {
+                        "type": "string",
+                        "description": "Optional path to Cursor support dir or $HOME (defaults to $HOME)."
+                    }
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -248,6 +263,7 @@ fn dispatch_tool(name: &str, args: &Value) -> Value {
         "inspect_worktrees" => tool_inspect_worktrees(args),
         "propose_codex_compaction" => tool_propose_codex_compaction(args),
         "propose_claude_compaction" => tool_propose_claude_compaction(args),
+        "propose_cursor_compaction" => tool_propose_cursor_compaction(args),
         _ => tool_error(&format!("Unknown tool: {name}")),
     }
 }
@@ -488,6 +504,34 @@ fn tool_propose_claude_compaction(args: &Value) -> Value {
     }
 }
 
+fn tool_propose_cursor_compaction(args: &Value) -> Value {
+    let target = match args.get("cursor_dir").and_then(|v| v.as_str()) {
+        Some(p) => PathBuf::from(p),
+        None => match resolve_home(None) {
+            Ok(h) => h,
+            Err(e) => return tool_error(&e),
+        },
+    };
+    let opts = CompactOptions {
+        dry_run: true,
+        allow_while_running: true,
+        ..Default::default()
+    };
+    match compact_cursor(&target, &opts) {
+        Ok(report) => {
+            let payload = json!({
+                "dry_run": true,
+                "safety_note": "No files were modified. Quit Cursor and run the CLI command below to VACUUM state.vscdb with automatic SHA-256 backup.",
+                "projected_savings": format_bytes(report.bytes_saved),
+                "recommended_cli_command": "agentdiet compact cursor --apply",
+                "report": report
+            });
+            tool_ok_json(&payload)
+        }
+        Err(e) => tool_error(&format!("Cursor compaction dry-run failed: {e}")),
+    }
+}
+
 fn tool_ok_json(payload: &Value) -> Value {
     let text = serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string());
     json!({
@@ -553,12 +597,13 @@ mod tests {
         let list_req = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let list_resp = handle_jsonrpc_message(list_req).expect("tools/list returns response");
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 5);
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"audit_agent_storage"));
         assert!(names.contains(&"inspect_worktrees"));
         assert!(names.contains(&"propose_codex_compaction"));
         assert!(names.contains(&"propose_claude_compaction"));
+        assert!(names.contains(&"propose_cursor_compaction"));
     }
 
     #[test]

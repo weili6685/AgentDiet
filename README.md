@@ -1,10 +1,17 @@
-# AgentDiet
+<p align="center">
+  <img src="apps/AgentDietMenuBar/Assets/AppIcon-1024.png" width="128" height="128" alt="AgentDiet App Icon" />
+</p>
 
-**Put your AI coding agents on a diet — without deleting a single word of chat history.**
+<h1 align="center">AgentDiet</h1>
 
-给你的 AI 编程助手无损减重：**不删一句话、不动你亲手贴的一张原图，直接从 Codex / Claude Code 本地会话里白捡几十 GB 硬盘空间**，顺手治好大线程加载卡顿与 OOM。
+<p align="center">
+  <strong>Put your AI coding agents on a diet — without deleting a single word of chat history.</strong><br/>
+  给你的 AI 编程助手无损减重：<strong>不删一句话、不动你亲手贴的一张原图，直接从 Codex / Claude Code / Cursor 里白捡几十 GB 硬盘空间</strong>
+</p>
 
-> **macOS Native MenuBar App + Rust CLI + Read-Only MCP Server + Agent Skill**
+<p align="center">
+  <strong>5 MB Native macOS MenuBar App (中文 / EN + Share Card) · Rust CLI · Read-Only MCP Server · Agent Skill</strong>
+</p>
 
 ---
 
@@ -36,6 +43,7 @@ Tested on a real 37.5 GB `~/.codex` (1,669 sessions, verified against live `code
 | **Codex Rollouts (`--older-than-days 14`)** | `12.17 GB` | **`1.00 GB`** | **11.17 GB (-91.8%)** | Skipped 1,701 recent active files cleanly |
 | **Codex Single Multi-Segment Thread (`01a05c18`)** | `69.19 MB` | **`5.15 MB`** | **-92.6%** | 3 paginated segments remapped & verified in live `codex app-server` |
 | **Claude Code Session (Playwright + `progress` dupes)** | `91.39 MB` | **`5.46 MB`** | **-94.0%** | User PNG untouched · Anthropic `media_type` synced · 100% `unarchive` verified |
+| **Cursor IDE (`state.vscdb` VACUUM + stale `.backup`)** | `649.3 MB` | **`421.8 MB`** | **-35.0%** | 100% Composer/Agent chats preserved · SHA-256 backup + `restore` verified |
 
 ---
 
@@ -64,19 +72,26 @@ Tested on a real 37.5 GB `~/.codex` (1,669 sessions, verified against live `code
 
 ### Option 1: macOS Native MenuBar App (Recommended)
 
-Build the bundled `AgentDiet.app` (bundles both SwiftUI MenuBar UI and Rust CLI core):
+Features: **Bilingual UI (`中文 / EN`)**, **Codex + Claude Code + Cursor**, **One-Click 2× Retina Share Card** (copy to clipboard or save PNG), **SHA-256 Time Machine**, and a privacy-safe **`Demo` Mode** for screenshots & video recording.
+
+Download `AgentDiet-macOS-arm64.dmg` from [Releases](https://github.com/weili6685/AgentDiet/releases), drag `AgentDiet.app` into `Applications`, and if macOS Gatekeeper warns on the ad-hoc open-source build:
+
+```bash
+xattr -cr /Applications/AgentDiet.app
+open /Applications/AgentDiet.app
+```
+
+Or build from source in one command:
 
 ```bash
 git clone https://github.com/weili6685/AgentDiet.git
 cd AgentDiet
-./scripts/build-app.sh          # creates dist/AgentDiet.app
+./scripts/build-app.sh --dmg    # creates dist/AgentDiet.app + dist/AgentDiet-macOS.dmg
 open dist/AgentDiet.app
 
 # Privacy-safe Demo Mode (sanitized fixtures for screenshots & screen recording):
 AGENTDIET_DEMO=1 dist/AgentDiet.app/Contents/MacOS/AgentDietMenuBar
 ```
-
-Add `--dmg` (`./scripts/build-app.sh --dmg`) to also generate `dist/AgentDiet-macOS.dmg`.
 
 ### Option 2: Rust CLI
 
@@ -91,11 +106,13 @@ agentdiet audit --format jsonl          # NDJSON stream contract for GUI helpers
 # 2. Dry-run lossless compaction (zero files modified)
 agentdiet compact codex --include-sqlite
 agentdiet compact claude
+agentdiet compact cursor
 
-# 3. Apply compaction (quit Codex / Claude Code first)
+# 3. Apply compaction (quit Codex / Claude Code / Cursor first)
 agentdiet compact codex --mode smart --older-than-days 14 --include-sqlite --apply
 agentdiet compact codex --mode strip-agent --include-sqlite --apply
 agentdiet compact claude --mode smart --apply
+agentdiet compact cursor --apply
 
 # 4. Reversible cold pixel archive (e.g. external SSD) + 100% pixel restore
 agentdiet compact codex --mode archive --archive-dir /Volumes/MySSD/codex-archive --apply
@@ -127,6 +144,7 @@ Exposed read-only / dry-run tools:
 - `inspect_worktrees` — Git worktree dirty / unpushed / prunable inspection.
 - `propose_codex_compaction` — Always-dry-run Codex 3-tier projection + exact CLI command.
 - `propose_claude_compaction` — Always-dry-run Claude Code 3-tier projection + exact CLI command.
+- `propose_cursor_compaction` — Always-dry-run Cursor `state.vscdb` VACUUM & stale `.backup` projection.
 
 ---
 

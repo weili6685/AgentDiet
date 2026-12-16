@@ -2,6 +2,7 @@ import SwiftUI
 
 struct OverviewTab: View {
     @Bindable var state: AppState
+    private var l: L10n { state.l10n }
 
     var body: some View {
         ScrollView {
@@ -10,7 +11,7 @@ struct OverviewTab: View {
                     VStack(spacing: 10) {
                         ProgressView()
                             .controlSize(.regular)
-                        Text("Scanning Codex, Claude Code, Cursor & Git Worktrees...")
+                        Text(l.scanningText)
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
@@ -18,15 +19,15 @@ struct OverviewTab: View {
                     .padding(.vertical, 60)
                 } else if let report = state.auditReport {
                     summaryCards(report)
-                    bloatInsightBar
+                    bloatInsightHeroCard
                     protectedSection(report)
                     safeSection(report)
                     worktreesSection(report)
                 } else {
                     VStack(spacing: 8) {
-                        Text("No scan data yet")
+                        Text(l.noScanYet)
                             .font(.system(size: 13, weight: .medium))
-                        Button("Run Session-Sacred Audit") {
+                        Button(l.runAuditBtn) {
                             Task { await state.refreshAudit() }
                         }
                         .buttonStyle(.borderedProminent)
@@ -42,23 +43,23 @@ struct OverviewTab: View {
     private func summaryCards(_ report: AuditReport) -> some View {
         HStack(spacing: 8) {
             metricTile(
-                title: "Protected",
+                title: l.tileProtected,
                 value: formatBytes(report.totalProtectedBytes),
-                subtitle: "Never deleted",
+                subtitle: l.tileProtectedSub,
                 color: .blue,
                 icon: "lock.shield.fill"
             )
             metricTile(
-                title: "Safe Cache",
+                title: l.tileSafe,
                 value: formatBytes(report.totalSafeBytes),
-                subtitle: "Trashable",
+                subtitle: l.tileSafeSub,
                 color: .green,
                 icon: "trash.fill"
             )
             metricTile(
-                title: "Review",
+                title: l.tileReview,
                 value: formatBytes(report.totalReviewBytes),
-                subtitle: "Human check",
+                subtitle: l.tileReviewSub,
                 color: .orange,
                 icon: "eye.fill"
             )
@@ -100,31 +101,37 @@ struct OverviewTab: View {
         )
     }
 
-    private var bloatInsightBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Where Session Bloat Actually Comes From")
-                    .font(.system(size: 11, weight: .semibold))
+    /// High-contrast video-ready insight hero showing the 1.1% vs 98.9% discovery.
+    private var bloatInsightHeroCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l.bloatCardEyebrow)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.orange)
+                    Text(l.bloatCardHeadline)
+                        .font(.system(size: 12.5, weight: .bold))
+                }
                 Spacer()
-                Button("Go to Diet →") {
+                Button(l.bloatCardCta) {
                     withAnimation(.snappy(duration: 0.18)) {
                         state.selectedTab = .diet
                     }
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.blue)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+                .tint(.blue)
             }
 
             GeometryReader { geo in
-                HStack(spacing: 2) {
-                    RoundedRectangle(cornerRadius: 3)
+                HStack(spacing: 2.5) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(Color.blue)
-                        .frame(width: max(8, geo.size.width * 0.03))
-                    RoundedRectangle(cornerRadius: 3)
+                        .frame(width: max(10, geo.size.width * 0.032))
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(Color.purple)
                         .frame(width: geo.size.width * 0.33)
-                    RoundedRectangle(cornerRadius: 3)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(
                             LinearGradient(
                                 colors: [Color.orange, Color.pink],
@@ -134,20 +141,31 @@ struct OverviewTab: View {
                         )
                 }
             }
-            .frame(height: 8)
+            .frame(height: 14)
 
-            HStack(spacing: 10) {
-                legendDot(color: .blue, text: "1.1% Your Originals (Locked)")
-                legendDot(color: .purple, text: "32.5% Dupes")
-                legendDot(color: .orange, text: "66.4% Agent Shots")
+            HStack(spacing: 8) {
+                legendDot(color: .blue, text: l.legendUser)
+                Spacer(minLength: 2)
+                legendDot(color: .purple, text: l.legendDupes)
+                legendDot(color: .orange, text: l.legendAgent)
             }
-            .font(.system(size: 9.5))
+            .font(.system(size: 9.5, weight: .medium))
             .foregroundStyle(.secondary)
         }
-        .padding(10)
+        .padding(11)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.035))
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color.orange.opacity(0.09), Color.purple.opacity(0.07)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(Color.orange.opacity(0.24), lineWidth: 1)
+                )
         )
     }
 
@@ -155,13 +173,14 @@ struct OverviewTab: View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 6, height: 6)
             Text(text)
+                .lineLimit(1)
         }
     }
 
     private func protectedSection(_ report: AuditReport) -> some View {
         let items = report.findings.filter { $0.tier == .protected }
         return VStack(alignment: .leading, spacing: 6) {
-            sectionTitle("Session-Sacred Protected", count: items.count, color: .blue)
+            sectionTitle(l.secProtected, count: items.count, color: .blue)
             ForEach(items) { f in
                 HStack(alignment: .center, spacing: 8) {
                     Image(systemName: "lock.fill")
@@ -200,12 +219,12 @@ struct OverviewTab: View {
             if !items.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        sectionTitle("Safe Caches", count: items.count, color: .green)
+                        sectionTitle(l.secSafe, count: items.count, color: .green)
                         Spacer()
                         Button {
                             Task { await state.trashSafeCaches() }
                         } label: {
-                            Label("Trash Safe", systemImage: "trash")
+                            Label(l.trashSafeBtn, systemImage: "trash")
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
                         .buttonStyle(.bordered)
@@ -239,10 +258,10 @@ struct OverviewTab: View {
                 let dirtyCount = report.worktrees.filter { $0.dirtyFiles > 0 }.count
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        sectionTitle("Git Worktrees", count: report.worktrees.count, color: .orange)
+                        sectionTitle(l.secWorktrees, count: report.worktrees.count, color: .orange)
                         Spacer()
                         if dirtyCount > 0 {
-                            Text("\(dirtyCount) Dirty Protected")
+                            Text(l.dirtyProtectedBadge(dirtyCount))
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.red)
                                 .padding(.horizontal, 6)
@@ -259,7 +278,7 @@ struct OverviewTab: View {
                                 Text(URL(fileURLWithPath: wt.worktreePath).lastPathComponent)
                                     .font(.system(size: 11, weight: .medium))
                                     .lineLimit(1)
-                                Text(wt.dirtyFiles > 0 ? "DIRTY (\(wt.dirtyFiles) files) · \(wt.branch)" : wt.branch)
+                                Text(wt.dirtyFiles > 0 ? l.dirtyFilesText(wt.dirtyFiles, branch: wt.branch) : wt.branch)
                                     .font(.system(size: 9.5))
                                     .foregroundStyle(wt.dirtyFiles > 0 ? .red : .secondary)
                                     .lineLimit(1)
@@ -283,7 +302,7 @@ struct OverviewTab: View {
 
     private func sectionTitle(_ title: String, count: Int, color: Color) -> some View {
         HStack(spacing: 5) {
-            Text(title.uppercased())
+            Text(title)
                 .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(.secondary)
             Text("\(count)")

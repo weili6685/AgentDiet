@@ -1,5 +1,6 @@
 use agentdiet_core::claude::compact_claude;
 use agentdiet_core::codex::{compact_codex, unarchive_codex};
+use agentdiet_core::cursor::compact_cursor;
 use agentdiet_core::guard::{restore_from_manifest, safe_trash_path};
 use agentdiet_core::protocol::{
     ActionKind, AuditReport, CompactMode, CompactOptions, CompactReport, SafetyTier, StreamEvent,
@@ -167,6 +168,25 @@ enum CompactTarget {
         #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
         format: OutputFormat,
     },
+
+    /// Losslessly compact Cursor IDE storage (`state.vscdb` WAL checkpoint + VACUUM + stale `state.vscdb.backup` cleanup).
+    Cursor {
+        /// Path to Cursor Application Support dir or $HOME (defaults to $HOME).
+        #[arg(long)]
+        cursor_dir: Option<PathBuf>,
+        /// Custom backup directory for `state.vscdb` (defaults to `<globalStorage>/.agentdiet-backups/<timestamp>`).
+        #[arg(long)]
+        backup_dir: Option<PathBuf>,
+        /// Bypass running-Cursor guard (only use on isolated copies).
+        #[arg(long)]
+        allow_while_running: bool,
+        /// Actually run VACUUM and trash stale `state.vscdb.backup` (default is DRY-RUN).
+        #[arg(long)]
+        apply: bool,
+        /// Output format: table, json, or jsonl.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,6 +330,26 @@ fn main() -> Result<()> {
                 };
 
                 let report = compact_claude(&claude_dir, &opts)?;
+                emit_compact_report(report, format)?;
+            }
+            CompactTarget::Cursor {
+                cursor_dir,
+                backup_dir,
+                allow_while_running,
+                apply,
+                format,
+            } => {
+                let target_dir = match cursor_dir {
+                    Some(p) => p,
+                    None => default_home()?,
+                };
+                let opts = CompactOptions {
+                    dry_run: !apply,
+                    backup_dir,
+                    allow_while_running,
+                    ..Default::default()
+                };
+                let report = compact_cursor(&target_dir, &opts)?;
                 emit_compact_report(report, format)?;
             }
         },
@@ -618,6 +658,7 @@ fn print_compact_table(report: &CompactReport) {
     if report.dry_run {
         let app_name = match report.provider.as_str() {
             "claude" => "Claude Code",
+            "cursor" => "Cursor",
             _ => "Codex",
         };
         println!(

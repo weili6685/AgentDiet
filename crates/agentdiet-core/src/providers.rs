@@ -266,9 +266,27 @@ pub fn audit_cursor(home: &Path) -> Vec<Finding> {
             physical_bytes: bytes,
             tier: SafetyTier::Protected,
             action: ActionKind::VacuumSqlite,
-            reason: "Contains Composer/Agent histories — NEVER deleted; quit Cursor and run GC/VACUUM to reclaim bloat.".into(),
+            reason: "Contains Composer/Agent histories — NEVER deleted; quit Cursor and run `agentdiet compact cursor --apply` (VACUUM) to reclaim bloat.".into(),
             evidence,
         });
+    }
+
+    let stale_backup = app_support.join("User/globalStorage/state.vscdb.backup");
+    if stale_backup.exists() {
+        let bytes = dir_physical_bytes(&stale_backup);
+        if bytes >= 10 * 1024 * 1024 {
+            findings.push(Finding {
+                id: "cursor:state_vscdb_backup".into(),
+                provider: "cursor".into(),
+                label: "Cursor Stale state.vscdb.backup".into(),
+                path: stale_backup,
+                physical_bytes: bytes,
+                tier: SafetyTier::Safe,
+                action: ActionKind::TrashPath,
+                reason: "Legacy duplicate database backup left behind by older Cursor builds; safe to trash when Cursor is closed.".into(),
+                evidence: vec!["Reclaimable via `agentdiet compact cursor --apply` or `clean-safe`".into()],
+            });
+        }
     }
 
     for sub in ["Cache", "CachedData", "Code Cache", "GPUCache"] {

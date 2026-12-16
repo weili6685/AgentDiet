@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PopoverRootView: View {
     @Bindable var state: AppState
+    private var l: L10n { state.l10n }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,33 +43,65 @@ struct PopoverRootView: View {
         }
     }
 
+    private func tabTitle(_ tab: MainTab) -> String {
+        switch tab {
+        case .overview: return l.tabOverview
+        case .diet: return l.tabDiet
+        case .restore: return l.tabRestore
+        }
+    }
+
     private var headerBar: some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.blue, Color.indigo],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
+                if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+                   let nsImg = NSImage(contentsOf: iconURL) {
+                    Image(nsImage: nsImg)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 30, height: 30)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.blue, Color.cyan],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
                             )
-                        )
-                        .frame(width: 28, height: 28)
-                    Image(systemName: "scalemass.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
+                            .frame(width: 28, height: 28)
+                        Image(systemName: "scalemass.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("AgentDiet")
                         .font(.system(size: 14, weight: .semibold))
-                    Text("Session-Sacred Storage Diet")
+                    Text(l.tagline)
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
 
                 Spacer()
+
+                Button {
+                    withAnimation(.snappy(duration: 0.15)) {
+                        state.toggleLanguage()
+                    }
+                } label: {
+                    Text(state.language.toggleLabel)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule().fill(Color.primary.opacity(0.08))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Switch Chinese / English")
 
                 Button {
                     state.toggleDemoMode()
@@ -77,7 +110,7 @@ struct PopoverRootView: View {
                         Circle()
                             .fill(state.isDemoMode ? Color.purple : Color.green)
                             .frame(width: 6, height: 6)
-                        Text(state.isDemoMode ? "Demo" : "Live")
+                        Text(state.isDemoMode ? l.demoLabel : l.liveLabel)
                             .font(.system(size: 10.5, weight: .medium))
                     }
                     .padding(.horizontal, 8)
@@ -116,7 +149,7 @@ struct PopoverRootView: View {
                         HStack(spacing: 5) {
                             Image(systemName: tab.icon)
                                 .font(.system(size: 11, weight: .semibold))
-                            Text(tab.rawValue)
+                            Text(tabTitle(tab))
                                 .font(.system(size: 11.5, weight: .medium))
                         }
                         .frame(maxWidth: .infinity)
@@ -167,12 +200,12 @@ struct PopoverRootView: View {
                 Image(systemName: "lock.shield.fill")
                     .font(.system(size: 10))
                     .foregroundStyle(.blue)
-                Text("Session-Sacred Guard Active")
+                Text(l.guardActive)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Quit") {
+            Button(l.quit) {
                 NSApplication.shared.terminate(nil)
             }
             .buttonStyle(.plain)

@@ -95,23 +95,21 @@ struct CLIRunner: Sendable {
         archiveDir: String?,
         apply: Bool
     ) async throws -> CompactReport {
-        var args = [
-            "compact",
-            provider.rawValue,
-            "--mode", mode.rawValue,
-            "--format", "json",
-        ]
-        if !preserveUserImages {
-            args.append("--no-preserve-user-images")
-        }
-        if let days = olderThanDays, days > 0 {
-            args += ["--older-than-days", "\(days)"]
-        }
-        if provider == .codex && includeSqlite {
-            args.append("--include-sqlite")
-        }
-        if mode == .archive, let ad = archiveDir, !ad.isEmpty {
-            args += ["--archive-dir", ad]
+        var args = ["compact", provider.rawValue, "--format", "json"]
+        if provider != .cursor {
+            args += ["--mode", mode.rawValue]
+            if !preserveUserImages {
+                args.append("--no-preserve-user-images")
+            }
+            if let days = olderThanDays, days > 0 {
+                args += ["--older-than-days", "\(days)"]
+            }
+            if provider == .codex && includeSqlite {
+                args.append("--include-sqlite")
+            }
+            if mode == .archive, let ad = archiveDir, !ad.isEmpty {
+                args += ["--archive-dir", ad]
+            }
         }
         if apply {
             args.append("--apply")
@@ -148,6 +146,11 @@ struct CLIRunner: Sendable {
             (home.appendingPathComponent(".codex/.agentdiet-archive"), "codex", .pixelArchive),
             (home.appendingPathComponent(".claude/.agentdiet-backups"), "claude", .backup),
             (home.appendingPathComponent(".claude/.agentdiet-archive"), "claude", .pixelArchive),
+            (
+                home.appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/.agentdiet-backups"),
+                "cursor",
+                .backup
+            ),
         ]
 
         var records: [ManifestRecord] = []

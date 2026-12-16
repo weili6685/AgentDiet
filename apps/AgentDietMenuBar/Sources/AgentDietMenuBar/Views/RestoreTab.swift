@@ -3,15 +3,16 @@ import SwiftUI
 
 struct RestoreTab: View {
     @Bindable var state: AppState
+    private var l: L10n { state.l10n }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("SHA-256 Time Machine")
+                        Text(l.tmTitle)
                             .font(.system(size: 13, weight: .semibold))
-                        Text("Restore byte-exact backups or re-hydrate 100% original pixels from cold archives.")
+                        Text(l.tmSubtitle)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
@@ -23,9 +24,9 @@ struct RestoreTab: View {
                         Image(systemName: "clock.badge.checkmark")
                             .font(.system(size: 28))
                             .foregroundStyle(.secondary)
-                        Text("No backups or archives yet")
+                        Text(l.tmEmptyTitle)
                             .font(.system(size: 12, weight: .medium))
-                        Text("Every `Apply` run automatically writes a SHA-256 verified manifest here.")
+                        Text(l.tmEmptyBody)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -42,19 +43,19 @@ struct RestoreTab: View {
                                 HStack(spacing: 6) {
                                     Text(m.provider.capitalized)
                                         .font(.system(size: 12, weight: .semibold))
-                                    Text(m.kind.rawValue)
+                                    Text(l.kindLabel(m.kind))
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
                                         .background(Capsule().fill(Color.accentColor.opacity(0.14)))
                                         .foregroundStyle(Color.accentColor)
                                 }
-                                Text("\(m.createdAt) · \(m.fileCount) files\(m.savedBytes > 0 ? " · saved \(formatBytes(m.savedBytes))" : "")")
+                                Text("\(m.createdAt) · \(m.fileCount) files\(m.savedBytes > 0 ? " · \(formatBytes(m.savedBytes))" : "")")
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Restore") {
+                            Button(l.restoreBtn) {
                                 Task { await state.restore(manifest: m) }
                             }
                             .buttonStyle(.borderedProminent)
@@ -90,7 +91,7 @@ struct RestoreTab: View {
                         Task { await state.restore(manifest: rec) }
                     }
                 } label: {
-                    Label("Restore from External Manifest JSON...", systemImage: "folder")
+                    Label(l.restoreExternalBtn, systemImage: "folder")
                         .font(.system(size: 11.5, weight: .medium))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)
