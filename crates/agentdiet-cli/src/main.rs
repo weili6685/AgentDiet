@@ -1,15 +1,17 @@
-use agentdiet_core::antigravity::compact_antigravity;
-use agentdiet_core::claude::compact_claude;
-use agentdiet_core::codex::{compact_codex, unarchive_codex};
+use agentdiet_core::antigravity::compact_antigravity_with_progress;
+use agentdiet_core::claude::compact_claude_with_progress;
+use agentdiet_core::codex::{compact_codex_with_progress, unarchive_codex};
 use agentdiet_core::cursor::{
     SPEC_KIRO, SPEC_TRAE, SPEC_WINDSURF, compact_cursor, compact_vscode_state_db,
 };
-use agentdiet_core::guard::{restore_from_manifest, safe_trash_path};
+use agentdiet_core::custom::{CustomProviderSpec, CustomProvidersConfig, custom_config_path};
+use agentdiet_core::guard::{purge_manifest_backup, restore_from_manifest, safe_trash_path};
 use agentdiet_core::protocol::{
     ActionKind, AuditReport, CompactMode, CompactOptions, CompactReport, SafetyTier, StreamEvent,
     format_bytes,
 };
 use agentdiet_core::run_audit;
+use agentdiet_core::scanner::dir_physical_bytes;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -77,6 +79,25 @@ enum Commands {
     Unarchive {
         /// Path to `archive_manifest.json`.
         manifest: PathBuf,
+    },
+
+    /// Move a verified AgentDiet backup/archive folder to OS Trash to actually reclaim disk space.
+    PurgeBackup {
+        /// Path to `restore_manifest.json` or `archive_manifest.json`.
+        manifest: PathBuf,
+        /// Actually move the backup directory to OS Trash (default is DRY-RUN).
+        #[arg(long)]
+        apply: bool,
+        /// Output format: table or json.
+        #[arg(long, value_enum, default_value_t = CleanFormat::Table)]
+        format: CleanFormat,
+    },
+
+    /// Create a starter `~/.config/agentdiet/providers.json` template (if missing) and print its path.
+    InitConfig {
+        /// Override home directory (defaults to $HOME).
+        #[arg(long)]
+        home: Option<PathBuf>,
     },
 
     /// Run the read-only / dry-run MCP server over stdio (JSON-RPC 2.0).
@@ -395,7 +416,22 @@ fn main() -> Result<()> {
                     older_than_days,
                 };
 
-                let report = compact_codex(&codex_dir, &opts)?;
+                let progress_cb = |current: usize, total: usize, path: &std::path::Path, saved: u64| {
+                    if format == OutputFormat::Jsonl && (current == 1 || current == total || current % 5 == 0) {
+                        let fname = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let _ = emit_jsonl(&StreamEvent::CompactProgress {
+                            provider: "codex".into(),
+                            current,
+                            total,
+                            file_name: fname,
+                            bytes_saved_so_far: saved,
+                        });
+                    }
+                };
+                let report = compact_codex_with_progress(&codex_dir, &opts, Some(&progress_cb))?;
                 emit_compact_report(report, format)?;
             }
             CompactTarget::Claude {
@@ -434,7 +470,22 @@ fn main() -> Result<()> {
                     older_than_days,
                 };
 
-                let report = compact_claude(&claude_dir, &opts)?;
+                let progress_cb = |current: usize, total: usize, path: &std::path::Path, saved: u64| {
+                    if format == OutputFormat::Jsonl && (current == 1 || current == total || current % 3 == 0) {
+                        let fname = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let _ = emit_jsonl(&StreamEvent::CompactProgress {
+                            provider: "claude".into(),
+                            current,
+                            total,
+                            file_name: fname,
+                            bytes_saved_so_far: saved,
+                        });
+                    }
+                };
+                let report = compact_claude_with_progress(&claude_dir, &opts, Some(&progress_cb))?;
                 emit_compact_report(report, format)?;
             }
             CompactTarget::Cursor {
@@ -493,7 +544,23 @@ fn main() -> Result<()> {
                     preserve_user_images: !no_preserve_user_images,
                     older_than_days,
                 };
-                let report = compact_antigravity(&target_dir, &opts)?;
+                let progress_cb = |current: usize, total: usize, path: &std::path::Path, saved: u64| {
+                    if format == OutputFormat::Jsonl && (current == 1 || current == total || current % 20 == 0) {
+                        let fname = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let _ = emit_jsonl(&StreamEvent::CompactProgress {
+                            provider: "antigravity".into(),
+                            current,
+                            total,
+                            file_name: fname,
+                            bytes_saved_so_far: saved,
+                        });
+                    }
+                };
+                let report =
+                    compact_antigravity_with_progress(&target_dir, &opts, Some(&progress_cb))?;
                 emit_compact_report(report, format)?;
             }
             CompactTarget::Windsurf {
@@ -683,6 +750,68 @@ fn main() -> Result<()> {
             );
         }
 
+        Commands::PurgeBackup {
+            manifest,
+            apply,
+            format,
+        } => {
+            let backup_dir = manifest
+                .parent()
+                .context("manifest path has no parent directory")?;
+            let reclaimed = if apply {
+                purge_manifest_backup(&manifest)?
+            } else {
+                dir_physical_bytes(backup_dir)
+            };
+            match format {
+                CleanFormat::Json => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "dry_run": !apply,
+                            "manifest": manifest,
+                            "backup_dir": backup_dir,
+                            "reclaimed_bytes": reclaimed,
+                            "reclaimed_human": format_bytes(reclaimed),
+                        }))?
+                    );
+                }
+                CleanFormat::Table => {
+                    let banner = if apply { "PURGED TO TRASH" } else { "DRY-RUN" };
+                    println!("agentdiet purge-backup [{banner}]");
+                    println!("  Backup dir: {}", backup_dir.display());
+                    println!("  Space {}: {}", if apply { "reclaimed" } else { "reclaimable" }, format_bytes(reclaimed));
+                    if !apply {
+                        println!("  Re-run with `--apply` once you have verified your chats in the target app.");
+                    }
+                }
+            }
+        }
+
+        Commands::InitConfig { home } => {
+            let home_dir = match home {
+                Some(h) => h,
+                None => default_home()?,
+            };
+            let cfg_path = custom_config_path(&home_dir);
+            if !cfg_path.exists() {
+                if let Some(parent) = cfg_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let template = CustomProvidersConfig {
+                    providers: vec![CustomProviderSpec {
+                        id: "example-agent".into(),
+                        name: "Example Custom Agent".into(),
+                        protected_paths: vec!["~/.example-agent/sessions".into()],
+                        safe_cache_paths: vec!["~/.example-agent/logs".into()],
+                        review_paths: vec!["~/.example-agent/models".into()],
+                    }],
+                };
+                fs::write(&cfg_path, serde_json::to_vec_pretty(&template)?)?;
+            }
+            println!("{}", cfg_path.display());
+        }
+
         Commands::Mcp => {
             agentdiet_mcp::run_stdio_server()?;
         }
@@ -691,8 +820,17 @@ fn main() -> Result<()> {
 }
 
 fn emit_jsonl(event: &StreamEvent) -> Result<()> {
-    println!("{}", serde_json::to_string(event)?);
-    Ok(())
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let line = serde_json::to_string(event)?;
+    match writeln!(out, "{line}") {
+        Ok(()) => {
+            let _ = out.flush();
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn emit_compact_report(report: CompactReport, format: OutputFormat) -> Result<()> {
@@ -826,6 +964,7 @@ fn print_compact_table(report: &CompactReport) {
     if let Some(ref m) = report.backup_manifest {
         println!("  Backup manifest:  {}", m.display());
         println!("  Undo anytime:     agentdiet restore {:?}", m);
+        println!("  Reclaim backup:   agentdiet purge-backup {:?} --apply  (run AFTER verifying chats!)", m);
     }
     if let Some(ref m) = report.archive_manifest {
         println!("  Archive manifest: {}", m.display());

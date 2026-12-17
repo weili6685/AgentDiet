@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import Observation
+import ServiceManagement
 import SwiftUI
 
 enum MainTab: String, CaseIterable, Identifiable {
@@ -40,11 +42,16 @@ final class AppState {
     var preserveUserImages: Bool = true
     var skipRecent14Days: Bool = false
     var includeSqlite: Bool = true
+    var allowWhileRunning: Bool = false
     var customArchiveDir: String = ""
     var compactReport: CompactReport?
     var isCompacting: Bool = false
     var demoProgress: Double = 0
+    var liveProgress: Double = 0
+    var liveProgressLabel: String = ""
     var demoApplied: Bool = false
+    var hasAutoPickedProvider: Bool = false
+    var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
 
     // Restore manifests
     var manifests: [ManifestRecord] = []
@@ -111,6 +118,53 @@ final class AppState {
         )
     }
 
+    func toggleLaunchAtLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+                launchAtLogin = false
+            } else {
+                try SMAppService.mainApp.register()
+                launchAtLogin = true
+            }
+        } catch {
+            errorMessage = language == .zh
+                ? "设置开机自启失败（请先将 AgentDiet.app 放入「应用程序」文件夹）：\(error.localizedDescription)"
+                : "Could not update Launch at Login (move AgentDiet.app into /Applications first): \(error.localizedDescription)"
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        }
+    }
+
+    func revealInFinder(_ path: String) {
+        let expanded = (path as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded)
+        if FileManager.default.fileExists(atPath: expanded) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            NSWorkspace.shared.open(url.deletingLastPathComponent())
+        }
+    }
+
+    func copyText(_ text: String, label: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        statusBanner = language == .zh ? "已复制：\(label)" : "Copied: \(label)"
+    }
+
+    func openCustomProvidersConfig() async {
+        errorMessage = nil
+        do {
+            let url = try await CLIRunner.initCustomConfig()
+            NSWorkspace.shared.open(url)
+            statusBanner = language == .zh
+                ? "已打开自定义配置：~/.config/agentdiet/providers.json"
+                : "Opened ~/.config/agentdiet/providers.json"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func refreshAudit() async {
         errorMessage = nil
         if isDemoMode {
@@ -120,8 +174,22 @@ final class AppState {
         isAuditing = true
         defer { isAuditing = false }
         do {
-            auditReport = try await CLIRunner.runAudit()
+            let report = try await CLIRunner.runAudit()
+            auditReport = report
             manifests = CLIRunner.discoverLocalManifests()
+            // Auto-select the largest installed compactable provider once so non-Codex users don't land on 0 B!
+            if !hasAutoPickedProvider {
+                hasAutoPickedProvider = true
+                var bytesByProvider: [CompactProvider: UInt64] = [:]
+                for f in report.findings where f.tier == .protected {
+                    if let cp = CompactProvider(rawValue: f.provider) {
+                        bytesByProvider[cp, default: 0] += f.physicalBytes
+                    }
+                }
+                if let top = bytesByProvider.max(by: { $0.value < $1.value }), top.value > 0 {
+                    provider = top.key
+                }
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -161,7 +229,13 @@ final class AppState {
         }
 
         isCompacting = true
-        defer { isCompacting = false }
+        liveProgress = 0.02
+        liveProgressLabel = ""
+        defer {
+            isCompacting = false
+            liveProgress = 0
+            liveProgressLabel = ""
+        }
         do {
             let report = try await CLIRunner.runCompact(
                 provider: provider,
@@ -170,13 +244,26 @@ final class AppState {
                 olderThanDays: skipRecent14Days ? 14 : nil,
                 includeSqlite: includeSqlite,
                 archiveDir: customArchiveDir.isEmpty ? nil : customArchiveDir,
-                apply: apply
+                allowWhileRunning: allowWhileRunning,
+                apply: apply,
+                onProgress: { [weak self] prog in
+                    Task { @MainActor in
+                        self?.liveProgress = max(0.02, prog.fraction)
+                        self?.liveProgressLabel = "\(prog.current)/\(prog.total) · \(prog.fileName)"
+                    }
+                }
             )
             compactReport = report
             if apply {
-                statusBanner = language == .zh
-                    ? "已释放 \(formatBytes(report.bytesSaved))（\(report.filesModified) 个文件）— SHA-256 校验通过"
-                    : "Freed \(formatBytes(report.bytesSaved)) across \(report.filesModified) file(s) — SHA-256 verified."
+                if report.backupManifest != nil {
+                    statusBanner = language == .zh
+                        ? "瘦身完成（-\(formatBytes(report.bytesSaved))，对话 0 丢失）！原文件备份已存入「时光机」，核对正常后删除备份即可彻底腾出空间。"
+                        : "Diet complete (-\(formatBytes(report.bytesSaved)), 0 words lost)! Verify chats, then purge the backup in Time Machine to reclaim disk space."
+                } else {
+                    statusBanner = language == .zh
+                        ? "已释放 \(formatBytes(report.bytesSaved))（\(report.filesModified) 个文件）— SHA-256 校验通过"
+                        : "Freed \(formatBytes(report.bytesSaved)) across \(report.filesModified) file(s) — SHA-256 verified."
+                }
                 manifests = CLIRunner.discoverLocalManifests()
                 await refreshAudit()
             } else {
@@ -193,14 +280,42 @@ final class AppState {
         errorMessage = nil
         statusBanner = nil
         if isDemoMode {
-            statusBanner = "Demo: Moved 2.24 GB of Safe Electron/HTTP caches to Trash (Sessions untouched)."
+            statusBanner = language == .zh
+                ? "演示：已将 5.62 GB 安全缓存移至废纸篓（聊天记录零改动）。"
+                : "Demo: Moved 5.62 GB of Safe caches to Trash (Sessions untouched)."
             return
         }
         isAuditing = true
         defer { isAuditing = false }
         do {
-            _ = try await CLIRunner.cleanSafe(apply: true)
-            statusBanner = "Moved Safe caches to macOS Trash (Session-Sacred paths locked)."
+            let result = try await CLIRunner.cleanSafe(apply: true)
+            statusBanner = language == .zh
+                ? "已将 \(result.movedCount) 项安全缓存（\(formatBytes(result.reclaimedBytes))）移至废纸篓，受保护会话零改动。"
+                : "Moved \(result.movedCount) safe cache(s) (\(formatBytes(result.reclaimedBytes))) to Trash — Session-Sacred locked."
+            await refreshAudit()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func purgeBackup(manifest: ManifestRecord) async {
+        errorMessage = nil
+        statusBanner = nil
+        if manifest.isDemo || isDemoMode {
+            manifests.removeAll { $0.id == manifest.id }
+            statusBanner = language == .zh
+                ? "演示：已将备份移入废纸篓，彻底腾出 \(formatBytes(manifest.backupDiskBytes))！"
+                : "Demo: Moved backup to Trash, reclaiming \(formatBytes(manifest.backupDiskBytes))!"
+            return
+        }
+        isRestoring = true
+        defer { isRestoring = false }
+        do {
+            let freed = try await CLIRunner.purgeBackup(manifestPath: manifest.path)
+            statusBanner = language == .zh
+                ? "已将备份移入废纸篓，彻底腾出 \(formatBytes(freed)) 空间！"
+                : "Moved backup to Trash — reclaimed \(formatBytes(freed))!"
+            manifests = CLIRunner.discoverLocalManifests()
             await refreshAudit()
         } catch {
             errorMessage = error.localizedDescription

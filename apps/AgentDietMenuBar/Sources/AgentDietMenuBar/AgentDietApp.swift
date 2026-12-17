@@ -13,7 +13,7 @@ struct AgentDietMenuBarApp: App {
     var body: some Scene {
         MenuBarExtra {
             PopoverRootView(state: state)
-                .frame(width: 420, height: 575)
+                .frame(width: 420, height: 600)
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "scalemass.fill")

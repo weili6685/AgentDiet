@@ -14,7 +14,7 @@ use crate::codex::{
 };
 use crate::guard::{
     BackupEntry, GuardError, RestoreManifest, atomic_replace_in_place, atomic_replace_with_backup,
-    is_process_running, sha256_bytes,
+    check_disk_space_for_backup, find_running_process, sha256_bytes, write_manifest_atomic,
 };
 use crate::protocol::{CompactMode, CompactOptions, CompactReport, FileCompactOutcome};
 use crate::scanner::mtime_days_ago;
@@ -398,9 +398,19 @@ fn session_family_key(path: &Path, projects_root: &Path) -> String {
 /// - SIMD `memmem` zero-copy fast path for non-image lines + per-line non-image SHA-256 verification
 /// - Atomic backup (`RestoreManifest`) or deduplicated cold blob store (`ArchiveManifest`, restorable via `unarchive_claude`)
 pub fn compact_claude(claude_home: &Path, opts: &CompactOptions) -> Result<CompactReport> {
+    compact_claude_with_progress(claude_home, opts, None)
+}
+
+pub fn compact_claude_with_progress(
+    claude_home: &Path,
+    opts: &CompactOptions,
+    on_progress: Option<&dyn Fn(usize, usize, &Path, u64)>,
+) -> Result<CompactReport> {
     if !opts.dry_run && !opts.allow_while_running {
-        if is_process_running("/claude") || is_process_running("Claude.app") {
-            return Err(GuardError::AppRunning("Claude".into()).into());
+        if let Some(proc_info) =
+            find_running_process("Claude.app").or_else(|| find_running_process("claude"))
+        {
+            return Err(GuardError::AppRunning(format!("Claude ({proc_info})")).into());
         }
     }
 
@@ -457,6 +467,19 @@ pub fn compact_claude(claude_home: &Path, opts: &CompactOptions) -> Result<Compa
         .clone()
         .unwrap_or_else(|| claude_home.join(".agentdiet-archive").join(&ts));
 
+    if !opts.dry_run && opts.mode != CompactMode::Archive {
+        let est_backup_bytes: u64 = candidate_files
+            .iter()
+            .filter(|p| !recent_files.contains(*p))
+            .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+            .filter(|&sz| sz >= opts.min_file_bytes)
+            .sum();
+        check_disk_space_for_backup(&backup_dir, est_backup_bytes)?;
+    }
+    let total_candidates = candidate_files.len();
+    let manifest_created_at = Utc::now();
+    let mut processed_idx: usize = 0;
+
     let mut shared_tx = ImageTranscoder::new(opts.max_dim, opts.jpeg_quality);
 
     // SIMD finders for Anthropic base64 image blocks and data URIs
@@ -485,6 +508,15 @@ pub fn compact_claude(claude_home: &Path, opts: &CompactOptions) -> Result<Compa
     let mut total_agent_compacted: usize = 0;
 
     for path in &candidate_files {
+        processed_idx += 1;
+        if let Some(cb) = on_progress {
+            cb(
+                processed_idx,
+                total_candidates,
+                path,
+                total_orig.saturating_sub(total_comp),
+            );
+        }
         if recent_files.contains(path) {
             files_skipped_recent += 1;
             continue;
@@ -657,10 +689,30 @@ pub fn compact_claude(claude_home: &Path, opts: &CompactOptions) -> Result<Compa
                 });
                 if !opts.dry_run {
                     atomic_replace_in_place(path, &out_raw)?;
+                    let mpath = archive_dir.join("archive_manifest.json");
+                    let partial = ArchiveManifest {
+                        schema_version: 1,
+                        created_at: manifest_created_at,
+                        provider: "claude".into(),
+                        archive_dir: archive_dir.clone(),
+                        unique_blobs: archive_blob_sizes.len(),
+                        total_blob_bytes: archive_blob_sizes.values().sum(),
+                        files: archive_file_entries.clone(),
+                        sqlite_backup: None,
+                    };
+                    fs::create_dir_all(&archive_dir)?;
+                    atomic_replace_in_place(&mpath, &serde_json::to_vec_pretty(&partial)?)?;
                 }
             } else if !opts.dry_run {
                 let entry = atomic_replace_with_backup(path, &out_raw, &backup_dir)?;
                 backup_entries.push(entry);
+                let mpath = backup_dir.join("restore_manifest.json");
+                let partial = RestoreManifest {
+                    created_at: manifest_created_at,
+                    provider: "claude".into(),
+                    entries: backup_entries.clone(),
+                };
+                write_manifest_atomic(&mpath, &partial)?;
             }
             files_modified += 1;
         }
@@ -686,14 +738,13 @@ pub fn compact_claude(claude_home: &Path, opts: &CompactOptions) -> Result<Compa
     }
 
     let backup_manifest = if !opts.dry_run && !backup_entries.is_empty() {
-        fs::create_dir_all(&backup_dir)?;
         let manifest_path = backup_dir.join("restore_manifest.json");
         let manifest = RestoreManifest {
-            created_at: Utc::now(),
+            created_at: manifest_created_at,
             provider: "claude".into(),
             entries: backup_entries,
         };
-        fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+        write_manifest_atomic(&manifest_path, &manifest)?;
         Some(manifest_path)
     } else {
         None
@@ -707,7 +758,7 @@ pub fn compact_claude(claude_home: &Path, opts: &CompactOptions) -> Result<Compa
             let manifest_path = archive_dir.join("archive_manifest.json");
             let manifest = ArchiveManifest {
                 schema_version: 1,
-                created_at: Utc::now(),
+                created_at: manifest_created_at,
                 provider: "claude".into(),
                 archive_dir: archive_dir.clone(),
                 unique_blobs: archive_unique_blobs,
@@ -715,7 +766,7 @@ pub fn compact_claude(claude_home: &Path, opts: &CompactOptions) -> Result<Compa
                 files: archive_file_entries,
                 sqlite_backup: None,
             };
-            fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+            atomic_replace_in_place(&manifest_path, &serde_json::to_vec_pretty(&manifest)?)?;
             Some(manifest_path)
         } else {
             None

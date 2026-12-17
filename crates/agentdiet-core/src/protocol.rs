@@ -177,6 +177,13 @@ pub enum StreamEvent {
     AuditComplete {
         report: AuditReport,
     },
+    CompactProgress {
+        provider: String,
+        current: usize,
+        total: usize,
+        file_name: String,
+        bytes_saved_so_far: u64,
+    },
     CompactFileProcessed {
         outcome: FileCompactOutcome,
     },

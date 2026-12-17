@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RestoreTab: View {
     @Bindable var state: AppState
+    @State private var pendingPurge: ManifestRecord?
     private var l: L10n { state.l10n }
 
     var body: some View {
@@ -50,17 +51,31 @@ struct RestoreTab: View {
                                         .background(Capsule().fill(Color.accentColor.opacity(0.14)))
                                         .foregroundStyle(Color.accentColor)
                                 }
-                                Text("\(m.createdAt) · \(m.fileCount) files\(m.savedBytes > 0 ? " · \(formatBytes(m.savedBytes))" : "")")
+                                Text("\(m.createdAt) · \(m.fileCount) files\(m.backupDiskBytes > 0 ? " · \(l.backupFootprintLabel(formatBytes(m.backupDiskBytes)))" : "")")
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button(l.restoreBtn) {
-                                Task { await state.restore(manifest: m) }
+                            HStack(spacing: 5) {
+                                Button(l.restoreBtn) {
+                                    Task { await state.restore(manifest: m) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(state.isRestoring)
+
+                                Button {
+                                    pendingPurge = m
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11))
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.red)
+                                .controlSize(.small)
+                                .help(l.purgeBtn)
+                                .disabled(state.isRestoring)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(state.isRestoring)
                         }
                         .padding(10)
                         .background(
@@ -86,6 +101,7 @@ struct RestoreTab: View {
                             kind: url.lastPathComponent.contains("archive") ? .pixelArchive : .backup,
                             fileCount: 0,
                             savedBytes: 0,
+                            backupDiskBytes: 0,
                             isDemo: false
                         )
                         Task { await state.restore(manifest: rec) }
@@ -100,6 +116,25 @@ struct RestoreTab: View {
                 .disabled(state.isRestoring)
             }
             .padding(14)
+        }
+        .alert(
+            l.purgeAlertTitle,
+            isPresented: Binding(
+                get: { pendingPurge != nil },
+                set: { if !$0 { pendingPurge = nil } }
+            ),
+            presenting: pendingPurge
+        ) { target in
+            Button(l.cancelBtn, role: .cancel) { pendingPurge = nil }
+            Button(l.confirmPurgeBtn, role: .destructive) {
+                pendingPurge = nil
+                Task { await state.purgeBackup(manifest: target) }
+            }
+        } message: { target in
+            Text(l.purgeAlertBody(
+                provider: target.provider.capitalized,
+                size: formatBytes(target.backupDiskBytes > 0 ? target.backupDiskBytes : target.savedBytes)
+            ))
         }
     }
 }

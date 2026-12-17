@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::guard::{
-    BackupEntry, GuardError, RestoreManifest, is_process_running, safe_trash_path, sha256_bytes,
+    BackupEntry, GuardError, RestoreManifest, check_disk_space_for_backup, find_running_process,
+    safe_trash_path, sha256_bytes, write_manifest_atomic,
 };
 use crate::protocol::{CompactOptions, CompactReport, FileCompactOutcome};
 
@@ -53,7 +54,8 @@ pub const SPEC_ANTIGRAVITY: VscodeIdeSpec = VscodeIdeSpec {
     process_pattern: "Antigravity.app",
 };
 
-/// Resolve a VS Code-fork IDE's `User/globalStorage` directory from either `$HOME` or a direct path.
+/// Resolve a VS Code-fork IDE's `User/globalStorage` directory from either `$HOME` or a direct path
+/// across both macOS (`Library/Application Support/<App>`) and Linux (`~/.config/<App>`).
 pub fn resolve_vscode_global_storage(dir_or_home: &Path, app_support_dir: &str) -> PathBuf {
     if dir_or_home.join("state.vscdb").exists() {
         return dir_or_home.to_path_buf();
@@ -62,10 +64,21 @@ pub fn resolve_vscode_global_storage(dir_or_home: &Path, app_support_dir: &str) 
     if direct.exists() {
         return direct;
     }
-    dir_or_home
+    let mac = dir_or_home
         .join("Library/Application Support")
         .join(app_support_dir)
-        .join("User/globalStorage")
+        .join("User/globalStorage");
+    if mac.exists() {
+        return mac;
+    }
+    let xdg = dir_or_home
+        .join(".config")
+        .join(app_support_dir)
+        .join("User/globalStorage");
+    if xdg.exists() {
+        return xdg;
+    }
+    mac
 }
 
 /// Resolve Cursor's `User/globalStorage` directory from either a home directory or a direct Cursor support path.
@@ -89,8 +102,10 @@ pub fn compact_vscode_state_db(
     opts: &CompactOptions,
 ) -> Result<CompactReport> {
     if !opts.dry_run && !opts.allow_while_running {
-        if is_process_running(spec.process_pattern) {
-            return Err(GuardError::AppRunning(spec.display_name.into()).into());
+        if let Some(proc_info) = find_running_process(spec.process_pattern) {
+            return Err(
+                GuardError::AppRunning(format!("{} ({proc_info})", spec.display_name)).into(),
+            );
         }
     }
 
@@ -189,6 +204,8 @@ pub fn compact_vscode_state_db(
                 modified: worth,
             });
         } else {
+            // Preflight free disk space for backup copy + VACUUM temp database (~2x db size)
+            check_disk_space_for_backup(&backup_dir, before_sz.saturating_mul(2))?;
             // Checkpoint WAL so backup is self-contained & verify integrity before touching DB
             let pre = Connection::open(&db_path)
                 .with_context(|| format!("open {} state.vscdb", spec.display_name))?;
@@ -253,14 +270,13 @@ pub fn compact_vscode_state_db(
     }
 
     let backup_manifest = if !opts.dry_run && !backup_entries.is_empty() {
-        fs::create_dir_all(&backup_dir)?;
         let manifest_path = backup_dir.join("restore_manifest.json");
         let manifest = RestoreManifest {
             created_at: Utc::now(),
             provider: spec.provider_id.into(),
             entries: backup_entries,
         };
-        fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+        write_manifest_atomic(&manifest_path, &manifest)?;
         Some(manifest_path)
     } else {
         None

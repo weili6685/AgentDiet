@@ -2,6 +2,8 @@ import SwiftUI
 
 struct OverviewTab: View {
     @Bindable var state: AppState
+    @State private var showTrashConfirm = false
+    @State private var showAllReview = false
     private var l: L10n { state.l10n }
 
     var body: some View {
@@ -22,6 +24,7 @@ struct OverviewTab: View {
                     bloatInsightHeroCard
                     protectedSection(report)
                     safeSection(report)
+                    reviewSection(report)
                     worktreesSection(report)
                 } else {
                     VStack(spacing: 8) {
@@ -37,6 +40,16 @@ struct OverviewTab: View {
                 }
             }
             .padding(14)
+        }
+        .alert(l.trashSafeAlertTitle, isPresented: $showTrashConfirm) {
+            Button(l.cancelBtn, role: .cancel) {}
+            Button(l.confirmPurgeBtn, role: .destructive) {
+                Task { await state.trashSafeCaches() }
+            }
+        } message: {
+            let safeItems = (state.auditReport?.findings ?? []).filter { $0.tier == .safe && $0.action == .trashPath }
+            let sum = safeItems.reduce(UInt64(0)) { $0 + $1.physicalBytes }
+            Text(l.trashSafeAlertBody(count: safeItems.count, size: formatBytes(sum)))
         }
     }
 
@@ -202,6 +215,17 @@ struct OverviewTab: View {
                     Text(formatBytes(f.physicalBytes))
                         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                         .contentTransition(.numericText())
+                    if !state.isDemoMode {
+                        Button {
+                            state.revealInFinder(f.path)
+                        } label: {
+                            Image(systemName: "folder")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(l.revealFinderHelp)
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
@@ -222,7 +246,11 @@ struct OverviewTab: View {
                         sectionTitle(l.secSafe, count: items.count, color: .green)
                         Spacer()
                         Button {
-                            Task { await state.trashSafeCaches() }
+                            if state.isDemoMode {
+                                Task { await state.trashSafeCaches() }
+                            } else {
+                                showTrashConfirm = true
+                            }
                         } label: {
                             Label(l.trashSafeBtn, systemImage: "trash")
                                 .font(.system(size: 10.5, weight: .semibold))
@@ -231,7 +259,7 @@ struct OverviewTab: View {
                         .controlSize(.mini)
                     }
                     ForEach(items.prefix(8)) { f in
-                        HStack {
+                        HStack(spacing: 6) {
                             Text(f.label)
                                 .font(.system(size: 11))
                                 .lineLimit(1)
@@ -239,6 +267,17 @@ struct OverviewTab: View {
                             Text(formatBytes(f.physicalBytes))
                                 .font(.system(size: 11, weight: .medium).monospacedDigit())
                                 .foregroundStyle(.green)
+                            if !state.isDemoMode {
+                                Button {
+                                    state.revealInFinder(f.path)
+                                } label: {
+                                    Image(systemName: "folder")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(l.revealFinderHelp)
+                            }
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -252,6 +291,81 @@ struct OverviewTab: View {
                             .font(.system(size: 9.5))
                             .foregroundStyle(.secondary)
                             .padding(.leading, 4)
+                    }
+                }
+            }
+        }
+    }
+
+    private func reviewSection(_ report: AuditReport) -> some View {
+        let items = report.findings.filter { $0.tier == .review }
+        let visible = showAllReview ? items : Array(items.prefix(5))
+        return Group {
+            if !items.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        sectionTitle(l.secReview, count: items.count, color: .orange)
+                        Spacer()
+                        if items.count > 5 {
+                            Button(showAllReview ? l.collapseList : "\(l.expandAll) (\(items.count))") {
+                                withAnimation(.snappy(duration: 0.16)) {
+                                    showAllReview.toggle()
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.orange)
+                        }
+                    }
+                    ForEach(visible) { f in
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: f.id.contains("agentdiet_backups") ? "clock.arrow.circlepath" : "eye.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.orange)
+                                .frame(width: 14)
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text(f.label)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .lineLimit(1)
+                                Text(f.evidence.first ?? f.reason)
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Text(formatBytes(f.physicalBytes))
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.orange)
+                            if f.id.contains("agentdiet_backups") {
+                                Button {
+                                    withAnimation(.snappy(duration: 0.18)) {
+                                        state.selectedTab = .restore
+                                    }
+                                } label: {
+                                    Image(systemName: "arrow.right.circle")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.blue)
+                                }
+                                .buttonStyle(.plain)
+                                .help(l.tabRestore)
+                            } else if !state.isDemoMode {
+                                Button {
+                                    state.revealInFinder(f.path)
+                                } label: {
+                                    Image(systemName: "folder")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(l.revealFinderHelp)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.orange.opacity(0.06))
+                        )
                     }
                 }
             }
@@ -293,6 +407,30 @@ struct OverviewTab: View {
                             Text(formatBytes(wt.physicalBytes))
                                 .font(.system(size: 11, weight: .medium).monospacedDigit())
                                 .foregroundStyle(.secondary)
+                            if wt.prunable || wt.tier == .safe {
+                                let cmd = wt.prunable
+                                    ? "git -C \"\(wt.repoPath)\" worktree prune"
+                                    : "git -C \"\(wt.repoPath)\" worktree remove \"\(wt.worktreePath)\""
+                                Button {
+                                    state.copyText(cmd, label: wt.prunable ? "git worktree prune" : "git worktree remove")
+                                } label: {
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.blue)
+                                }
+                                .buttonStyle(.plain)
+                                .help(l.copyCmdHelp)
+                            } else if !state.isDemoMode {
+                                Button {
+                                    state.revealInFinder(wt.worktreePath)
+                                } label: {
+                                    Image(systemName: "folder")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(l.revealFinderHelp)
+                            }
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)

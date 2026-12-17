@@ -205,12 +205,38 @@ struct PopoverRootView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button(l.quit) {
-                NSApplication.shared.terminate(nil)
+            HStack(spacing: 12) {
+                Menu {
+                    Button {
+                        state.toggleLaunchAtLogin()
+                    } label: {
+                        HStack {
+                            Text(l.launchAtLoginLabel)
+                            if state.launchAtLogin {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                    Button {
+                        Task { await state.openCustomProvidersConfig() }
+                    } label: {
+                        Label(l.customConfigLabel, systemImage: "doc.badge.gearshape")
+                    }
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
+                Button(l.quit) {
+                    NSApplication.shared.terminate(nil)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

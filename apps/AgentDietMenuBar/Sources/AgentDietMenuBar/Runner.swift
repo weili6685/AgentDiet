@@ -93,10 +93,15 @@ struct CLIRunner: Sendable {
         olderThanDays: Int?,
         includeSqlite: Bool,
         archiveDir: String?,
-        apply: Bool
+        allowWhileRunning: Bool,
+        apply: Bool,
+        onProgress: (@Sendable (CompactStreamProgress) -> Void)? = nil
     ) async throws -> CompactReport {
-        var args = ["compact", provider.rawValue, "--format", "json"]
-        if provider != .cursor {
+        guard let bin = resolveBinaryURL() else {
+            throw RunnerError.binaryNotFound
+        }
+        var args = ["compact", provider.rawValue, "--format", "jsonl"]
+        if !provider.isVscodeVacuum {
             args += ["--mode", mode.rawValue]
             if !preserveUserImages {
                 args.append("--no-preserve-user-images")
@@ -111,30 +116,116 @@ struct CLIRunner: Sendable {
                 args += ["--archive-dir", ad]
             }
         }
+        if allowWhileRunning {
+            args.append("--allow-while-running")
+        }
         if apply {
             args.append("--apply")
         }
-        let data = try await run(args: args)
-        do {
-            return try JSONDecoder().decode(CompactReport.self, from: data)
-        } catch {
-            throw RunnerError.invalidOutput(error.localizedDescription)
-        }
+
+        let capturedArgs = args
+        return try await Task.detached(priority: .userInitiated) {
+            let process = Process()
+            process.executableURL = bin
+            process.arguments = capturedArgs
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            process.standardOutput = outPipe
+            process.standardError = errPipe
+            try process.run()
+
+            var finalReport: CompactReport?
+            let decoder = JSONDecoder()
+
+            for try await line in outPipe.fileHandleForReading.bytes.lines {
+                guard let lineData = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                      let event = obj["event"] as? String
+                else { continue }
+
+                if event == "compact_progress" {
+                    let cur = (obj["current"] as? NSNumber)?.intValue ?? 0
+                    let tot = (obj["total"] as? NSNumber)?.intValue ?? 0
+                    let fname = (obj["file_name"] as? String) ?? ""
+                    let saved = (obj["bytes_saved_so_far"] as? NSNumber)?.uint64Value ?? 0
+                    onProgress?(CompactStreamProgress(
+                        current: cur,
+                        total: tot,
+                        fileName: fname,
+                        bytesSavedSoFar: saved
+                    ))
+                } else if event == "compact_complete", let repObj = obj["report"] {
+                    let repData = try JSONSerialization.data(withJSONObject: repObj)
+                    finalReport = try decoder.decode(CompactReport.self, from: repData)
+                }
+            }
+
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            if process.terminationStatus != 0 {
+                let errText = String(data: errData, encoding: .utf8) ?? ""
+                throw RunnerError.executionFailed(process.terminationStatus, errText)
+            }
+            guard let report = finalReport else {
+                throw RunnerError.invalidOutput("Missing compact_complete event from agentdiet stream.")
+            }
+            return report
+        }.value
     }
 
-    static func cleanSafe(apply: Bool) async throws -> String {
+    static func cleanSafe(apply: Bool) async throws -> (reclaimedBytes: UInt64, movedCount: Int) {
         var args = ["clean-safe", "--format", "json"]
         if apply {
             args.append("--apply")
         }
         let data = try await run(args: args)
-        return String(data: data, encoding: .utf8) ?? ""
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (0, 0)
+        }
+        let total = (obj["total_bytes"] as? NSNumber)?.uint64Value ?? 0
+        let items = (obj["items"] as? [[String: Any]]) ?? []
+        let moved = items.filter { ($0["status"] as? String) == "moved_to_trash" }.count
+        return (total, moved)
     }
 
     static func restore(manifestPath: String) async throws -> String {
         let data = try await run(args: ["restore", manifestPath])
         return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? "Restored."
+    }
+
+    static func purgeBackup(manifestPath: String) async throws -> UInt64 {
+        let data = try await run(args: ["purge-backup", manifestPath, "--apply", "--format", "json"])
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let bytes = (obj["reclaimed_bytes"] as? NSNumber)?.uint64Value {
+            return bytes
+        }
+        return 0
+    }
+
+    static func initCustomConfig() async throws -> URL {
+        let data = try await run(args: ["init-config"])
+        let path = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty else {
+            throw RunnerError.invalidOutput("Empty config path returned by init-config")
+        }
+        return URL(fileURLWithPath: path)
+    }
+
+    private static func folderAllocatedBytes(_ url: URL) -> UInt64 {
+        let fm = FileManager.default
+        guard let en = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileAllocatedSizeKey, .fileSizeKey],
+            options: [.skipsPackageDescendants]
+        ) else { return 0 }
+        var total: UInt64 = 0
+        for case let fileURL as URL in en {
+            guard let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileAllocatedSizeKey, .fileSizeKey]),
+                  vals.isRegularFile == true else { continue }
+            total += UInt64(vals.fileAllocatedSize ?? vals.fileSize ?? 0)
+        }
+        return total
     }
 
     /// Scan local agent backup/archive directories for restore manifests.
@@ -208,6 +299,7 @@ struct CLIRunner: Sendable {
                 } else {
                     fileCount = 0
                 }
+                let diskBytes = folderAllocatedBytes(dir)
                 records.append(ManifestRecord(
                     id: manifestURL.path,
                     path: manifestURL.path,
@@ -216,6 +308,7 @@ struct CLIRunner: Sendable {
                     kind: kind,
                     fileCount: fileCount,
                     savedBytes: savedBytes,
+                    backupDiskBytes: diskBytes,
                     isDemo: false
                 ))
             }

@@ -7,38 +7,86 @@ on:
   pull_request:
 
 jobs:
-  test-and-build:
-    runs-on: macos-15
-    permissions:
-      contents: write
+  test-linux:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Run Rust workspace tests
+      - name: Run Rust workspace tests on Linux
         run: cargo test --workspace
 
-      - name: Build Rust release binary
-        run: cargo build --release
+      - name: Build Linux x86_64 CLI release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          cargo build --release
+          mkdir -p dist/linux-assets
+          tar -czf dist/linux-assets/agentdiet-linux-x86_64.tar.gz -C target/release agentdiet
 
-      - name: Build macOS SwiftUI MenuBar app bundle
+      - name: Upload Linux CLI artifact
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-cli
+          path: dist/linux-assets/*
+
+  test-and-build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Run Rust workspace tests on macOS
+        run: cargo test --workspace
+
+      - name: Build macOS Apple Silicon app bundle & DMG
         run: |
           chmod +x scripts/build-app.sh
           ./scripts/build-app.sh --dmg
 
-      - name: Package CLI tarball
+      - name: Package macOS release assets (arm64 App + arm64/x86_64 CLI)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          mkdir -p dist/release-assets
-          tar -czf dist/release-assets/agentdiet-macos-arm64.tar.gz -C target/release agentdiet
-          cp dist/AgentDiet-macOS.dmg dist/release-assets/AgentDiet-macOS-arm64.dmg
-          shasum -a 256 dist/release-assets/* > dist/release-assets/SHA256SUMS.txt
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p dist/macos-assets
+          tar -czf dist/macos-assets/agentdiet-macos-arm64.tar.gz -C target/release agentdiet
+          tar -czf dist/macos-assets/agentdiet-macos-x86_64.tar.gz -C target/x86_64-apple-darwin/release agentdiet
+          cp dist/AgentDiet-macOS.dmg dist/macos-assets/AgentDiet-macOS-arm64.dmg
 
-      - name: Create GitHub Release
+      - name: Upload macOS release artifacts
         if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: dist/macos-assets/*
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test-linux, test-and-build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-bundle
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-bundle
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/release-assets/*
+          files: release-bundle/*
           generate_release_notes: true

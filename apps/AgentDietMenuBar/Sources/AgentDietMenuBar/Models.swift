@@ -80,6 +80,12 @@ enum CompactProvider: String, CaseIterable, Identifiable, Sendable {
     case claude
     case antigravity
     case cursor
+    case windsurf
+    case trae
+    case kiro
+
+    static let primaryCases: [CompactProvider] = [.codex, .claude, .antigravity, .cursor]
+    static let extraIdeCases: [CompactProvider] = [.windsurf, .trae, .kiro]
 
     var id: String { rawValue }
     var displayName: String {
@@ -88,6 +94,9 @@ enum CompactProvider: String, CaseIterable, Identifiable, Sendable {
         case .claude: return "Claude Code"
         case .antigravity: return "Antigravity"
         case .cursor: return "Cursor"
+        case .windsurf: return "Windsurf"
+        case .trae: return "Trae"
+        case .kiro: return "Kiro"
         }
     }
 
@@ -97,7 +106,29 @@ enum CompactProvider: String, CaseIterable, Identifiable, Sendable {
         case .claude: return "Claude"
         case .antigravity: return "Antigravity"
         case .cursor: return "Cursor"
+        case .windsurf: return "Windsurf"
+        case .trae: return "Trae"
+        case .kiro: return "Kiro"
         }
+    }
+
+    var isVscodeVacuum: Bool {
+        switch self {
+        case .cursor, .windsurf, .trae, .kiro: return true
+        default: return false
+        }
+    }
+}
+
+struct CompactStreamProgress: Sendable {
+    let current: Int
+    let total: Int
+    let fileName: String
+    let bytesSavedSoFar: UInt64
+
+    var fraction: Double {
+        guard total > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(current) / Double(total)))
     }
 }
 
@@ -229,6 +260,7 @@ struct ManifestRecord: Identifiable, Sendable {
     let kind: ManifestKind
     let fileCount: Int
     let savedBytes: UInt64
+    let backupDiskBytes: UInt64
     let isDemo: Bool
 
     enum ManifestKind: String, Sendable {
@@ -606,11 +638,11 @@ enum DemoFixtures {
                     ),
                 ]
             )
-        case .cursor:
+        case .cursor, .windsurf, .trae, .kiro:
             let orig: UInt64 = UInt64(2.14 * Double(gb))
             let comp: UInt64 = UInt64(0.56 * Double(gb))
             return CompactReport(
-                provider: "cursor",
+                provider: provider.rawValue,
                 mode: "vacuum",
                 dryRun: dryRun,
                 preserveUserImages: true,
@@ -628,7 +660,7 @@ enum DemoFixtures {
                 sqliteAfterBytes: comp,
                 sqliteRowsCompacted: 184320,
                 sqliteProjectionUpdated: 0,
-                backupManifest: !dryRun ? "~/Library/Application Support/Cursor/.../restore_manifest.json" : nil,
+                backupManifest: !dryRun ? "~/Library/Application Support/\(provider.displayName)/.../restore_manifest.json" : nil,
                 archiveManifest: nil,
                 archiveUniqueBlobs: 0,
                 archiveBlobBytes: 0,
@@ -675,6 +707,7 @@ enum DemoFixtures {
             kind: .backup,
             fileCount: 1283,
             savedBytes: UInt64(27.27 * Double(gb)),
+            backupDiskBytes: UInt64(31.59 * Double(gb)),
             isDemo: true
         ),
         ManifestRecord(
@@ -685,6 +718,7 @@ enum DemoFixtures {
             kind: .pixelArchive,
             fileCount: 96,
             savedBytes: UInt64(4.47 * Double(gb)),
+            backupDiskBytes: UInt64(0.42 * Double(gb)),
             isDemo: true
         ),
     ]

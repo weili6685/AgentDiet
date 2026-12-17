@@ -14,7 +14,7 @@ use walkdir::WalkDir;
 
 use crate::guard::{
     BackupEntry, GuardError, RestoreManifest, atomic_replace_in_place, atomic_replace_with_backup,
-    is_process_running, sha256_bytes,
+    check_disk_space_for_backup, find_running_process, sha256_bytes, write_manifest_atomic,
 };
 use crate::protocol::{
     ActionKind, CompactMode, CompactOptions, CompactReport, FileCompactOutcome, Finding,
@@ -136,6 +136,25 @@ pub fn audit_codex(home: &Path) -> Vec<Finding> {
                         evidence: if age.is_empty() { vec![] } else { vec![age] },
                     });
                 }
+            }
+        }
+
+        // 2b. Existing AgentDiet backup directories (transparency for "why didn't free space jump yet?")
+        let ag_backups = codex_dir.join(".agentdiet-backups");
+        if ag_backups.exists() {
+            let bytes = dir_physical_bytes(&ag_backups);
+            if bytes >= 5 * 1024 * 1024 {
+                findings.push(Finding {
+                    id: "codex:agentdiet_backups".into(),
+                    provider: "codex".into(),
+                    label: "AgentDiet Codex Backups (Purge in Time Machine)".into(),
+                    path: ag_backups,
+                    physical_bytes: bytes,
+                    tier: SafetyTier::Review,
+                    action: ActionKind::NeverDelete,
+                    reason: "Safety backups from previous AgentDiet runs. Open Codex to verify chats, then purge in Time Machine or `agentdiet purge-backup` to reclaim disk space.".into(),
+                    evidence: vec!["Purgeable in Time Machine tab once verified".into()],
+                });
             }
         }
 
@@ -792,9 +811,19 @@ fn collect_recent_lineage_files(
 /// - Atomic backup (`RestoreManifest`) or deduplicated cold blob archive (`ArchiveManifest`)
 /// - Optional `thread_history_1.sqlite` compaction + projection & turn offset sync + VACUUM
 pub fn compact_codex(codex_home: &Path, opts: &CompactOptions) -> Result<CompactReport> {
+    compact_codex_with_progress(codex_home, opts, None)
+}
+
+pub fn compact_codex_with_progress(
+    codex_home: &Path,
+    opts: &CompactOptions,
+    on_progress: Option<&dyn Fn(usize, usize, &Path, u64)>,
+) -> Result<CompactReport> {
     if !opts.dry_run && !opts.allow_while_running {
-        if is_process_running("Codex") {
-            return Err(GuardError::AppRunning("Codex".into()).into());
+        if let Some(proc_info) =
+            find_running_process("Codex.app").or_else(|| find_running_process("codex"))
+        {
+            return Err(GuardError::AppRunning(format!("Codex ({proc_info})")).into());
         }
     }
 
@@ -844,6 +873,26 @@ pub fn compact_codex(codex_home: &Path, opts: &CompactOptions) -> Result<Compact
         .clone()
         .unwrap_or_else(|| codex_home.join(".agentdiet-archive").join(&ts));
 
+    // Disk-space preflight before mutating any file (prevents mid-run ENOSPC!).
+    if !opts.dry_run && opts.mode != CompactMode::Archive {
+        let mut est_backup_bytes: u64 = ordered_files
+            .iter()
+            .filter(|p| !recent_files.contains(*p))
+            .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+            .filter(|&sz| sz >= opts.min_file_bytes)
+            .sum();
+        if opts.include_sqlite {
+            let db = codex_home.join("thread_history_1.sqlite");
+            if let Ok(m) = fs::metadata(&db) {
+                est_backup_bytes = est_backup_bytes.saturating_add(m.len());
+            }
+        }
+        check_disk_space_for_backup(&backup_dir, est_backup_bytes)?;
+    }
+    let total_candidates = ordered_files.len();
+    let manifest_created_at = Utc::now();
+    let mut processed_idx: usize = 0;
+
     // Share transcoder across files so duplicate screenshots across subagent forks decode ONCE.
     let mut shared_tx = ImageTranscoder::new(opts.max_dim, opts.jpeg_quality);
 
@@ -884,6 +933,15 @@ pub fn compact_codex(codex_home: &Path, opts: &CompactOptions) -> Result<Compact
     let mut total_agent_compacted: usize = 0;
 
     for path in &ordered_files {
+        processed_idx += 1;
+        if let Some(cb) = on_progress {
+            cb(
+                processed_idx,
+                total_candidates,
+                path,
+                total_orig.saturating_sub(total_comp),
+            );
+        }
         if recent_files.contains(path) {
             files_skipped_recent += 1;
             continue;
@@ -1144,12 +1202,34 @@ pub fn compact_codex(codex_home: &Path, opts: &CompactOptions) -> Result<Compact
                 if !opts.dry_run {
                     if let Some(ref bytes) = final_disk_bytes {
                         atomic_replace_in_place(path, bytes)?;
+                        // Incremental atomic flush of archive_manifest.json so mid-run abort stays recoverable!
+                        let mpath = archive_dir.join("archive_manifest.json");
+                        let partial = ArchiveManifest {
+                            schema_version: 1,
+                            created_at: manifest_created_at,
+                            provider: "codex".into(),
+                            archive_dir: archive_dir.clone(),
+                            unique_blobs: archive_blob_sizes.len(),
+                            total_blob_bytes: archive_blob_sizes.values().sum(),
+                            files: archive_file_entries.clone(),
+                            sqlite_backup: None,
+                        };
+                        fs::create_dir_all(&archive_dir)?;
+                        atomic_replace_in_place(&mpath, &serde_json::to_vec_pretty(&partial)?)?;
                     }
                 }
             } else if !opts.dry_run {
                 if let Some(ref bytes) = final_disk_bytes {
                     let entry = atomic_replace_with_backup(path, bytes, &backup_dir)?;
                     backup_entries.push(entry);
+                    // Incremental atomic flush of restore_manifest.json after every modified file!
+                    let mpath = backup_dir.join("restore_manifest.json");
+                    let partial = RestoreManifest {
+                        created_at: manifest_created_at,
+                        provider: "codex".into(),
+                        entries: backup_entries.clone(),
+                    };
+                    write_manifest_atomic(&mpath, &partial)?;
                 }
             }
             files_modified += 1;
@@ -1211,14 +1291,13 @@ pub fn compact_codex(codex_home: &Path, opts: &CompactOptions) -> Result<Compact
     }
 
     let backup_manifest = if !opts.dry_run && !backup_entries.is_empty() {
-        fs::create_dir_all(&backup_dir)?;
         let manifest_path = backup_dir.join("restore_manifest.json");
         let manifest = RestoreManifest {
-            created_at: Utc::now(),
+            created_at: manifest_created_at,
             provider: "codex".into(),
             entries: backup_entries,
         };
-        fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+        write_manifest_atomic(&manifest_path, &manifest)?;
         Some(manifest_path)
     } else {
         None
@@ -1232,7 +1311,7 @@ pub fn compact_codex(codex_home: &Path, opts: &CompactOptions) -> Result<Compact
             let manifest_path = archive_dir.join("archive_manifest.json");
             let manifest = ArchiveManifest {
                 schema_version: 1,
-                created_at: Utc::now(),
+                created_at: manifest_created_at,
                 provider: "codex".into(),
                 archive_dir: archive_dir.clone(),
                 unique_blobs: archive_unique_blobs,
@@ -1240,16 +1319,16 @@ pub fn compact_codex(codex_home: &Path, opts: &CompactOptions) -> Result<Compact
                 files: archive_file_entries,
                 sqlite_backup: archive_sqlite_backup,
             };
-            fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+            atomic_replace_in_place(&manifest_path, &serde_json::to_vec_pretty(&manifest)?)?;
             Some(manifest_path)
         } else {
             None
         };
 
-    let sqlite_saved = match (sqlite_before, sqlite_after) {
-        (Some(b), Some(a)) => b.saturating_sub(a),
-        _ => 0,
-    };
+    // Include SQLite before/after in aggregate totals so `bytes_saved == original_bytes - compacted_bytes`
+    // and reduction percentage is strictly bounded in 0%..=100% (fixes >100% bug!).
+    let combined_orig = total_orig.saturating_add(sqlite_before.unwrap_or(0));
+    let combined_comp = total_comp.saturating_add(sqlite_after.unwrap_or(0));
 
     Ok(CompactReport {
         provider: "codex".into(),
@@ -1260,9 +1339,9 @@ pub fn compact_codex(codex_home: &Path, opts: &CompactOptions) -> Result<Compact
         files_scanned: outcomes.len(),
         files_skipped_recent,
         files_modified,
-        original_bytes: total_orig,
-        compacted_bytes: total_comp,
-        bytes_saved: total_orig.saturating_sub(total_comp) + sqlite_saved,
+        original_bytes: combined_orig,
+        compacted_bytes: combined_comp,
+        bytes_saved: combined_orig.saturating_sub(combined_comp),
         user_images_preserved: total_user_preserved,
         compacted_images_stripped: total_compacted_stripped,
         agent_images_compacted: total_agent_compacted,

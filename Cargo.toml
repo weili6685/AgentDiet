@@ -7,11 +7,16 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 authors = ["agentdiet contributors"]
 description = "Session-Sacred AI Coding Agent storage auditor and lossless session compactor (CLI + MCP)"
+repository = "https://github.com/weili6685/AgentDiet"
+homepage = "https://github.com/weili6685/AgentDiet"
+readme = "README.md"
+keywords = ["ai-agents", "codex", "claude-code", "macos", "mcp"]
+categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
 anyhow = "1"

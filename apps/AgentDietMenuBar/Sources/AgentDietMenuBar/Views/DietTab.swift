@@ -10,7 +10,7 @@ struct DietTab: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 11) {
                 providerPicker
-                if state.provider == .cursor {
+                if state.provider.isVscodeVacuum {
                     cursorInfoCard
                 } else {
                     tierCards
@@ -41,27 +41,74 @@ struct DietTab: View {
     }
 
     private var providerPicker: some View {
-        Picker("Target Agent", selection: $state.provider) {
-            ForEach(CompactProvider.allCases) { p in
-                Text(p.shortName).tag(p)
+        HStack(spacing: 6) {
+            Picker("Target Agent", selection: Binding(
+                get: { CompactProvider.primaryCases.contains(state.provider) ? state.provider : .cursor },
+                set: { state.provider = $0 }
+            )) {
+                ForEach(CompactProvider.primaryCases) { p in
+                    Text(p.shortName).tag(p)
+                }
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            Menu {
+                ForEach(CompactProvider.extraIdeCases) { p in
+                    Button {
+                        state.provider = p
+                    } label: {
+                        HStack {
+                            Text(p.displayName)
+                            if state.provider == p {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(CompactProvider.extraIdeCases.contains(state.provider) ? state.provider.shortName : "IDE")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(CompactProvider.extraIdeCases.contains(state.provider) ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(l.moreIdesLabel)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
     }
 
     private var cursorInfoCard: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "cylinder.split.1x2.fill")
-                .font(.system(size: 18))
-                .foregroundStyle(.blue)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(l.cursorExplainerTitle)
-                    .font(.system(size: 12, weight: .semibold))
-                Text(l.cursorExplainerBody)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "cylinder.split.1x2.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.blue)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(l.vscodeExplainerTitle(state.provider.displayName))
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(l.cursorExplainerBody)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if state.allowWhileRunning || (state.errorMessage?.contains("PROCESS BLOCK") == true) {
+                Toggle(isOn: $state.allowWhileRunning) {
+                    Text(l.toggleAllowRunning)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+                .toggleStyle(.switch)
+                .controlSize(.mini)
             }
         }
         .padding(11)
@@ -164,6 +211,20 @@ struct DietTab: View {
                 .toggleStyle(.switch)
                 .controlSize(.mini)
             }
+
+            if state.allowWhileRunning || (state.errorMessage?.contains("PROCESS BLOCK") == true) {
+                Toggle(isOn: $state.allowWhileRunning) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.shield")
+                            .foregroundStyle(.red)
+                            .font(.system(size: 11))
+                        Text(l.toggleAllowRunning)
+                            .font(.system(size: 10.5))
+                    }
+                }
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+            }
         }
         .padding(9.5)
         .background(
@@ -208,12 +269,22 @@ struct DietTab: View {
                     HStack {
                         ProgressView()
                             .controlSize(.small)
-                        Text(l.runningDietText(state.provider == .cursor ? "VACUUM" : l.tierTitle(state.mode)))
+                        Text(l.runningDietText(state.provider.isVscodeVacuum ? "VACUUM" : l.tierTitle(state.mode)))
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     if state.isDemoMode {
                         ProgressView(value: state.demoProgress)
                             .tint(.green)
+                    } else if state.liveProgress > 0 {
+                        ProgressView(value: state.liveProgress)
+                            .tint(.blue)
+                        if !state.liveProgressLabel.isEmpty {
+                            Text(state.liveProgressLabel)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -244,7 +315,7 @@ struct DietTab: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(rep.dryRun ? Color.secondary : Color.green)
 
-                if rep.provider != "cursor" {
+                if !["cursor", "windsurf", "trae", "kiro"].contains(rep.provider) {
                     HStack(spacing: 6) {
                         pillTag(l.userKeptPill(rep.userImagesPreserved), color: .blue)
                         pillTag(l.dupesStrippedPill(rep.compactedImagesStripped), color: .purple)

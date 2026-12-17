@@ -57,7 +57,18 @@ struct L10n {
 
     var secProtected: String { isZh ? "受保护会话（可无损瘦身）" : "SESSION-SACRED PROTECTED" }
     var secSafe: String { isZh ? "安全缓存" : "SAFE CACHES" }
+    var secReview: String { isZh ? "待确认项（需人工核对）" : "NEEDS REVIEW" }
     var trashSafeBtn: String { isZh ? "移至废纸篓" : "Trash Safe" }
+    var trashSafeAlertTitle: String { isZh ? "确认将安全缓存移至废纸篓？" : "Move Safe Caches to Trash?" }
+    func trashSafeAlertBody(count: Int, size: String) -> String {
+        isZh
+            ? "即将把 \(count) 项可重建缓存（共 \(size)）移入 macOS 废纸篓。\n\n所有 AI 聊天记录与数据库受 Session-Sacred 硬锁保护，绝不会被删除。"
+            : "Move \(count) rebuildable cache item(s) (\(size)) to macOS Trash?\n\nAll AI chats & databases remain mechanically locked by Session-Sacred."
+    }
+    var revealFinderHelp: String { isZh ? "在访达中打开" : "Reveal in Finder" }
+    var copyCmdHelp: String { isZh ? "复制清理命令" : "Copy git command" }
+    var expandAll: String { isZh ? "展开全部" : "Show all" }
+    var collapseList: String { isZh ? "收起" : "Collapse" }
     var secWorktrees: String { isZh ? "Git 工作树" : "GIT WORKTREES" }
     func dirtyProtectedBadge(_ n: Int) -> String {
         isZh ? "\(n) 个脏分支已保护" : "\(n) Dirty Protected"
@@ -97,14 +108,18 @@ struct L10n {
         case (.archive, false): return "Thumbnails in-place · deduped SHA-256 original pixel store"
         }
     }
-    var cursorExplainerTitle: String {
-        isZh ? "Cursor 无损数据库瘦身（不动聊天记录）" : "Cursor Lossless DB Diet (Zero Chat Loss)"
+    func vscodeExplainerTitle(_ name: String) -> String {
+        isZh ? "\(name) 无损数据库瘦身（不动聊天记录）" : "\(name) Lossless DB Diet (Zero Chat Loss)"
     }
     var cursorExplainerBody: String {
         isZh
             ? "自动清理旧版遗留的 state.vscdb.backup，并对 state.vscdb 做 WAL 落盘、完整性校验、SHA-256 备份与 SQLite VACUUM 回收空洞页。"
             : "Trashes legacy state.vscdb.backup and runs WAL checkpoint, integrity check, SHA-256 backup, and SQLite VACUUM on state.vscdb."
     }
+    var toggleAllowRunning: String {
+        isZh ? "已确认无活跃写入（忽略进程占用检测）" : "Bypass running-app check (advanced)"
+    }
+    var moreIdesLabel: String { isZh ? "更多 IDE" : "More IDEs" }
     var togglePreserveUser: String {
         isZh ? "锁定我亲手贴的截图（100% 原像素不动）" : "Keep my pasted screenshots 100% original"
     }
@@ -176,6 +191,19 @@ struct L10n {
             : "Every Apply run automatically writes a SHA-256 verified manifest here."
     }
     var restoreBtn: String { isZh ? "一键还原" : "Restore" }
+    var purgeBtn: String { isZh ? "删备份" : "Purge" }
+    var purgeAlertTitle: String { isZh ? "确认删除备份以彻底腾出空间？" : "Move Backup to Trash to Reclaim Space?" }
+    func purgeAlertBody(provider: String, size: String) -> String {
+        isZh
+            ? "请确认你已打开 \(provider) 并核对聊天记录显示正常。\n\n确认后将把该备份目录（占 \(size)）移入 macOS 废纸篓以真正释放硬盘空间。"
+            : "Confirm you have opened \(provider) and verified your chats look intact.\n\nThis moves the backup folder (\(size)) to macOS Trash to reclaim disk space."
+    }
+    var confirmPurgeBtn: String { isZh ? "移入废纸篓" : "Move to Trash" }
+    func backupFootprintLabel(_ size: String) -> String {
+        isZh ? "备份占 \(size)" : "Backup: \(size)"
+    }
+    var launchAtLoginLabel: String { isZh ? "登录 Mac 时自动启动" : "Launch at Login" }
+    var customConfigLabel: String { isZh ? "编辑自定义 AI 助手 (providers.json)" : "Custom AI Agents (providers.json)" }
     var restoreExternalBtn: String {
         isZh ? "从外部清单文件恢复 (JSON)..." : "Restore from External Manifest JSON..."
     }
@@ -196,5 +224,5 @@ struct L10n {
     var shareMachineDieted: String { isZh ? "机器截图瘦身" : "Agent Media Dieted" }
     var shareCursorRows: String { isZh ? "聊天数据保留" : "Chats Preserved" }
     var shareCursorPages: String { isZh ? "回收空洞页" : "Freelist Reclaimed" }
-    var shareFooterRight: String { isZh ? "3 MB 原生 macOS · 完全开源" : "3 MB Native macOS · Open Source" }
+    var shareFooterRight: String { isZh ? "原生 macOS · 100% 本地开源" : "Native macOS · 100% Local & Open Source" }
 }

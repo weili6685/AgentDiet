@@ -7,6 +7,49 @@ use walkdir::WalkDir;
 use crate::protocol::{ActionKind, Finding, SafetyTier, WorktreeFinding, format_bytes};
 use crate::scanner::{dir_physical_bytes, mtime_days_ago};
 
+/// Resolve cross-platform desktop app support directories (macOS `Library/Application Support/<App>`
+/// + Linux XDG `~/.config/<App>`).
+fn desktop_support_dirs(home: &Path, dir_name: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mac = home.join("Library/Application Support").join(dir_name);
+    if mac.exists() {
+        dirs.push(mac);
+    }
+    let xdg = home.join(".config").join(dir_name);
+    if xdg.exists() {
+        dirs.push(xdg);
+    }
+    dirs
+}
+
+/// Surface existing `.agentdiet-backups` folders so users never wonder why free space hasn't jumped yet.
+fn maybe_push_backup_finding(
+    findings: &mut Vec<Finding>,
+    provider_id: &str,
+    display_name: &str,
+    backup_root: PathBuf,
+) {
+    if !backup_root.exists() {
+        return;
+    }
+    let bytes = dir_physical_bytes(&backup_root);
+    if bytes >= 5 * 1024 * 1024 {
+        findings.push(Finding {
+            id: format!("{provider_id}:agentdiet_backups"),
+            provider: provider_id.into(),
+            label: format!("AgentDiet {display_name} Backups (Purge in Time Machine)"),
+            path: backup_root,
+            physical_bytes: bytes,
+            tier: SafetyTier::Review,
+            action: ActionKind::NeverDelete,
+            reason: format!(
+                "Safety backups from previous AgentDiet runs. Open {display_name} to verify chats, then purge in Time Machine or `agentdiet purge-backup` to reclaim disk space."
+            ),
+            evidence: vec!["Purgeable in Time Machine tab once verified".into()],
+        });
+    }
+}
+
 /// Audit Claude Code & Claude Desktop storage.
 pub fn audit_claude(home: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -68,6 +111,12 @@ pub fn audit_claude(home: &Path) -> Vec<Finding> {
                 }
             }
         }
+        maybe_push_backup_finding(
+            &mut findings,
+            "claude",
+            "Claude Code",
+            claude_dir.join(".agentdiet-backups"),
+        );
     }
 
     let claude_mem = home.join(".claude-mem");
@@ -88,8 +137,7 @@ pub fn audit_claude(home: &Path) -> Vec<Finding> {
         }
     }
 
-    let app_support = home.join("Library/Application Support/Claude");
-    if app_support.exists() {
+    for app_support in desktop_support_dirs(home, "Claude") {
         let vm_bundles = app_support.join("vm_bundles");
         if vm_bundles.exists() {
             let bytes = dir_physical_bytes(&vm_bundles);
@@ -211,10 +259,15 @@ pub fn audit_antigravity(home: &Path) -> Vec<Finding> {
                 }
             }
         }
+        maybe_push_backup_finding(
+            &mut findings,
+            "antigravity",
+            "Antigravity",
+            ag_dir.join(".agentdiet-backups"),
+        );
     }
 
-    let ag_app_support = home.join("Library/Application Support/Antigravity");
-    if ag_app_support.exists() {
+    for ag_app_support in desktop_support_dirs(home, "Antigravity") {
         findings.extend(audit_vscode_support_dir(
             "antigravity",
             "Antigravity",
@@ -359,21 +412,28 @@ fn audit_vscode_support_dir(
         }
     }
 
+    maybe_push_backup_finding(
+        &mut findings,
+        provider_id,
+        display_name,
+        app_support.join("User/globalStorage/.agentdiet-backups"),
+    );
+
     findings
 }
 
 /// Audit Cursor IDE storage (`state.vscdb` + Electron caches).
 pub fn audit_cursor(home: &Path) -> Vec<Finding> {
-    let app_support = home.join("Library/Application Support/Cursor");
-    if !app_support.exists() {
-        return Vec::new();
+    let mut findings = Vec::new();
+    for app_support in desktop_support_dirs(home, "Cursor") {
+        findings.extend(audit_vscode_support_dir(
+            "cursor",
+            "Cursor",
+            &app_support,
+            "agentdiet compact cursor --apply",
+        ));
     }
-    audit_vscode_support_dir(
-        "cursor",
-        "Cursor",
-        &app_support,
-        "agentdiet compact cursor --apply",
-    )
+    findings
 }
 
 /// Audit WorkBuddy / CodeBuddy local storage (`~/.workbuddy`, `~/.workbuddy-ai`, `~/WorkBuddy`, `CodeBuddyExtension`).
@@ -604,14 +664,13 @@ pub fn audit_more_agents(home: &Path) -> Vec<Finding> {
         }
     }
 
-    // 3. VS Code-fork AI IDEs (Windsurf, Trae, Kiro) — full SQLite VACUUM + Electron cache audit
+    // 3. VS Code-fork AI IDEs (Windsurf, Trae, Kiro) — full SQLite VACUUM + Electron cache audit (macOS + Linux)
     for (id, name, dir_name) in [
         ("windsurf", "Windsurf", "Windsurf"),
         ("trae", "Trae", "Trae"),
         ("kiro", "Kiro", "Kiro"),
     ] {
-        let app_support = home.join("Library/Application Support").join(dir_name);
-        if app_support.exists() {
+        for app_support in desktop_support_dirs(home, dir_name) {
             findings.extend(audit_vscode_support_dir(
                 id,
                 name,
@@ -621,31 +680,30 @@ pub fn audit_more_agents(home: &Path) -> Vec<Finding> {
         }
     }
 
-    // 4. Cline & Roo Code extension task histories inside VS Code / Cursor / Windsurf
+    // 4. Cline & Roo Code extension task histories inside VS Code / Cursor / Windsurf / Trae / Antigravity
     for host in ["Code", "Cursor", "Windsurf", "Trae", "Antigravity"] {
-        let gs = home
-            .join("Library/Application Support")
-            .join(host)
-            .join("User/globalStorage");
-        for (ext_id, prov, label) in [
-            ("saoudrizwan.claude-dev/tasks", "cline", "Cline Task Histories"),
-            ("rooveterinaryinc.roo-cline/tasks", "roo-code", "Roo Code Task Histories"),
-        ] {
-            let p = gs.join(ext_id);
-            if p.exists() {
-                let bytes = dir_physical_bytes(&p);
-                if bytes > 0 {
-                    findings.push(Finding {
-                        id: format!("{prov}:{}:tasks", host.to_ascii_lowercase()),
-                        provider: prov.into(),
-                        label: format!("{label} in {host} (Session-Sacred)"),
-                        path: p,
-                        physical_bytes: bytes,
-                        tier: SafetyTier::Protected,
-                        action: ActionKind::NeverDelete,
-                        reason: "Local Cline/Roo conversation task logs — NEVER deleted.".into(),
-                        evidence: vec!["Protected by Session-Sacred hard guard".into()],
-                    });
+        for host_dir in desktop_support_dirs(home, host) {
+            let gs = host_dir.join("User/globalStorage");
+            for (ext_id, prov, label) in [
+                ("saoudrizwan.claude-dev/tasks", "cline", "Cline Task Histories"),
+                ("rooveterinaryinc.roo-cline/tasks", "roo-code", "Roo Code Task Histories"),
+            ] {
+                let p = gs.join(ext_id);
+                if p.exists() {
+                    let bytes = dir_physical_bytes(&p);
+                    if bytes > 0 {
+                        findings.push(Finding {
+                            id: format!("{prov}:{}:tasks", host.to_ascii_lowercase()),
+                            provider: prov.into(),
+                            label: format!("{label} in {host} (Session-Sacred)"),
+                            path: p,
+                            physical_bytes: bytes,
+                            tier: SafetyTier::Protected,
+                            action: ActionKind::NeverDelete,
+                            reason: "Local Cline/Roo conversation task logs — NEVER deleted.".into(),
+                            evidence: vec!["Protected by Session-Sacred hard guard".into()],
+                        });
+                    }
                 }
             }
         }
@@ -672,9 +730,8 @@ pub fn audit_more_agents(home: &Path) -> Vec<Finding> {
         }
     }
 
-    // 6. Cherry Studio (~/Library/Application Support/CherryStudio)
-    let cherry = home.join("Library/Application Support/CherryStudio");
-    if cherry.exists() {
+    // 6. Cherry Studio (macOS Application Support + Linux ~/.config/CherryStudio)
+    for cherry in desktop_support_dirs(home, "CherryStudio") {
         let mut safe_sum = 0u64;
         for sub in ["Cache", "Code Cache", "GPUCache", "logs"] {
             let sp = cherry.join(sub);
@@ -723,6 +780,7 @@ pub fn audit_ai_caches(home: &Path) -> Vec<Finding> {
         ("models:ollama", "Ollama Local Models", home.join(".ollama"), "Local Ollama LLM weights."),
         ("models:lmstudio", "LM Studio Models", home.join(".lmstudio"), "Local LM Studio GGUF/MLX weights."),
         ("agent:playwright", "Playwright Browser Binaries", home.join("Library/Caches/ms-playwright"), "Downloaded Chromium/WebKit binaries for browser agents."),
+        ("agent:playwright_xdg", "Playwright Browser Binaries", home.join(".cache/ms-playwright"), "Downloaded Chromium/WebKit binaries for browser agents."),
         ("agent:puppeteer", "Puppeteer Browser Binaries", home.join(".cache/puppeteer"), "Downloaded Chromium binaries for Puppeteer."),
     ];
 

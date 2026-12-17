@@ -7,10 +7,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use crate::cursor::{SPEC_ANTIGRAVITY, compact_vscode_state_db};
+use crate::cursor::{
+    SPEC_ANTIGRAVITY, compact_vscode_state_db, resolve_vscode_global_storage,
+};
 use crate::guard::{
-    BackupEntry, GuardError, RestoreManifest, atomic_replace_with_backup, is_path_in_use,
-    is_process_running,
+    BackupEntry, GuardError, RestoreManifest, atomic_replace_with_backup,
+    check_disk_space_for_backup, find_running_process, is_path_in_use, write_manifest_atomic,
 };
 use crate::protocol::{CompactMode, CompactOptions, CompactReport, FileCompactOutcome};
 use crate::scanner::mtime_days_ago;
@@ -46,9 +48,17 @@ fn is_auto_agent_media(path: &Path) -> bool {
 /// - Always writes atomic SHA-256 verified backups (`restore_manifest.json`) for one-click Time Machine undo
 /// - Optionally compacts `~/Library/Application Support/Antigravity/User/globalStorage/state.vscdb` (`VACUUM`)
 pub fn compact_antigravity(home_or_ag: &Path, opts: &CompactOptions) -> Result<CompactReport> {
+    compact_antigravity_with_progress(home_or_ag, opts, None)
+}
+
+pub fn compact_antigravity_with_progress(
+    home_or_ag: &Path,
+    opts: &CompactOptions,
+    on_progress: Option<&dyn Fn(usize, usize, &Path, u64)>,
+) -> Result<CompactReport> {
     if !opts.dry_run && !opts.allow_while_running && opts.include_sqlite {
-        if is_process_running(SPEC_ANTIGRAVITY.process_pattern) {
-            return Err(GuardError::AppRunning("Antigravity".into()).into());
+        if let Some(proc_info) = find_running_process(SPEC_ANTIGRAVITY.process_pattern) {
+            return Err(GuardError::AppRunning(format!("Antigravity ({proc_info})")).into());
         }
     }
 
@@ -93,6 +103,7 @@ pub fn compact_antigravity(home_or_ag: &Path, opts: &CompactOptions) -> Result<C
     }
 
     let ts = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let manifest_created_at = Utc::now();
     let backup_dir = opts.backup_dir.clone().unwrap_or_else(|| {
         if opts.mode == CompactMode::Archive {
             opts.archive_dir
@@ -102,6 +113,14 @@ pub fn compact_antigravity(home_or_ag: &Path, opts: &CompactOptions) -> Result<C
             ag_root.join(".agentdiet-backups").join(&ts)
         }
     });
+
+    if !opts.dry_run {
+        let est_backup_bytes: u64 = candidates
+            .iter()
+            .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+            .sum();
+        check_disk_space_for_backup(&backup_dir, est_backup_bytes)?;
+    }
 
     let placeholder_png_bytes = B64
         .decode(PLACEHOLDER_1X1_PNG_RAW)
@@ -178,7 +197,16 @@ pub fn compact_antigravity(home_or_ag: &Path, opts: &CompactOptions) -> Result<C
     let mut stripped_cnt = 0usize;
     let mut agent_compacted = 0usize;
 
-    for item in processed {
+    let total_processed = processed.len();
+    for (idx, item) in processed.into_iter().enumerate() {
+        if let Some(cb) = on_progress {
+            cb(
+                idx + 1,
+                total_processed,
+                &item.path,
+                total_orig.saturating_sub(total_comp),
+            );
+        }
         total_orig += item.orig_bytes;
         if item.is_user_preserved && item.new_bytes.is_none() {
             user_preserved += 1;
@@ -232,6 +260,16 @@ pub fn compact_antigravity(home_or_ag: &Path, opts: &CompactOptions) -> Result<C
                 }
                 let entry = atomic_replace_with_backup(&item.path, &new_data, &backup_dir)?;
                 backup_entries.push(entry);
+                // Incremental flush every 25 images (and final flush after loop) for fast + crash-safe undo
+                if backup_entries.len() % 25 == 0 {
+                    let mpath = backup_dir.join("restore_manifest.json");
+                    let partial = RestoreManifest {
+                        created_at: manifest_created_at,
+                        provider: "antigravity".into(),
+                        entries: backup_entries.clone(),
+                    };
+                    write_manifest_atomic(&mpath, &partial)?;
+                }
                 total_comp += new_len;
                 files_modified += 1;
                 if item.is_stripped {
@@ -273,30 +311,35 @@ pub fn compact_antigravity(home_or_ag: &Path, opts: &CompactOptions) -> Result<C
         }
     }
 
-    // Optional Antigravity state.vscdb VACUUM (when include_sqlite is enabled)
+    // Optional Antigravity state.vscdb VACUUM (when include_sqlite is enabled; works on macOS & Linux XDG)
     let mut sqlite_before = None;
     let mut sqlite_after = None;
     let mut sqlite_rows = 0usize;
+    let mut fallback_db_manifest: Option<PathBuf> = None;
     if opts.include_sqlite {
-        let db_root = if home_or_ag
-            .join("Library/Application Support/Antigravity/User/globalStorage/state.vscdb")
-            .exists()
-        {
-            Some(home_or_ag.to_path_buf())
-        } else if ag_root.ends_with(".gemini/antigravity") {
+        let candidate_roots = [
+            Some(home_or_ag.to_path_buf()),
             ag_root
-                .parent()
-                .and_then(|p| p.parent())
-                .map(Path::to_path_buf)
-                .filter(|h| {
-                    h.join("Library/Application Support/Antigravity/User/globalStorage/state.vscdb")
-                        .exists()
+                .ends_with(".gemini/antigravity")
+                .then(|| {
+                    ag_root
+                        .parent()
+                        .and_then(|p| p.parent())
+                        .map(Path::to_path_buf)
                 })
-        } else {
-            None
-        };
+                .flatten(),
+        ];
+        let db_root = candidate_roots.into_iter().flatten().find(|r| {
+            resolve_vscode_global_storage(r, SPEC_ANTIGRAVITY.app_support_dir)
+                .join("state.vscdb")
+                .exists()
+        });
         if let Some(root) = db_root {
-            if let Ok(db_rep) = compact_vscode_state_db(SPEC_ANTIGRAVITY, &root, opts) {
+            let db_opts = CompactOptions {
+                backup_dir: Some(backup_dir.clone()),
+                ..opts.clone()
+            };
+            if let Ok(db_rep) = compact_vscode_state_db(SPEC_ANTIGRAVITY, &root, &db_opts) {
                 sqlite_before = db_rep.sqlite_before_bytes;
                 sqlite_after = db_rep.sqlite_after_bytes;
                 sqlite_rows = db_rep.sqlite_rows_compacted;
@@ -304,22 +347,31 @@ pub fn compact_antigravity(home_or_ag: &Path, opts: &CompactOptions) -> Result<C
                 total_comp += db_rep.compacted_bytes;
                 files_modified += db_rep.files_modified;
                 outcomes.extend(db_rep.outcomes);
+                // Merge SQLite backup entries into our unified manifest so ONE restore restores BOTH brain & state.vscdb!
+                if let Some(db_mpath) = db_rep.backup_manifest {
+                    if let Ok(raw_m) = fs::read_to_string(&db_mpath) {
+                        if let Ok(parsed_m) = serde_json::from_str::<RestoreManifest>(&raw_m) {
+                            backup_entries.extend(parsed_m.entries);
+                        } else {
+                            fallback_db_manifest = Some(db_mpath);
+                        }
+                    }
+                }
             }
         }
     }
 
     let backup_manifest = if !opts.dry_run && !backup_entries.is_empty() {
-        fs::create_dir_all(&backup_dir)?;
         let manifest_path = backup_dir.join("restore_manifest.json");
         let manifest = RestoreManifest {
-            created_at: Utc::now(),
+            created_at: manifest_created_at,
             provider: "antigravity".into(),
             entries: backup_entries,
         };
-        fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+        write_manifest_atomic(&manifest_path, &manifest)?;
         Some(manifest_path)
     } else {
-        None
+        fallback_db_manifest
     };
 
     Ok(CompactReport {
@@ -427,5 +479,60 @@ mod tests {
         let manifest = rep.backup_manifest.unwrap();
         assert_eq!(restore_from_manifest(&manifest).unwrap(), 1);
         assert_eq!(fs::read(&shot).unwrap(), big_png);
+    }
+
+    #[test]
+    fn antigravity_include_sqlite_merges_backup_manifest_and_restores_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = dir.path().join(".gemini/antigravity/brain/conv-db");
+        let sandbox = brain.join("browser_sandbox");
+        fs::create_dir_all(&sandbox).unwrap();
+
+        let big_png = make_large_png(1000, 1000);
+        let shot = sandbox.join("shot.png");
+        fs::write(&shot, &big_png).unwrap();
+
+        let gs = dir
+            .path()
+            .join("Library/Application Support/Antigravity/User/globalStorage");
+        fs::create_dir_all(&gs).unwrap();
+        let db_path = gs.join("state.vscdb");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO ItemTable VALUES ('chat', 'sacred');",
+            )
+            .unwrap();
+            for i in 0..80 {
+                conn.execute(
+                    "INSERT INTO ItemTable VALUES (?1, ?2)",
+                    rusqlite::params![format!("tmp_{i}"), "x".repeat(4096)],
+                )
+                .unwrap();
+            }
+            conn.execute("DELETE FROM ItemTable WHERE key LIKE 'tmp_%'", [])
+                .unwrap();
+        }
+        let orig_db_bytes = fs::read(&db_path).unwrap();
+
+        let opts = CompactOptions {
+            mode: CompactMode::Smart,
+            max_dim: 768,
+            dry_run: false,
+            include_sqlite: true,
+            backup_dir: Some(dir.path().join(".gemini/antigravity/.agentdiet-backups/test1")),
+            min_file_bytes: 50_000,
+            allow_while_running: true,
+            ..Default::default()
+        };
+        let rep = compact_antigravity(dir.path(), &opts).unwrap();
+        assert!(rep.bytes_saved <= rep.original_bytes);
+        let manifest = rep.backup_manifest.expect("unified backup manifest");
+        // Restoring the single unified manifest restores BOTH the PNG and state.vscdb!
+        let restored = restore_from_manifest(&manifest).unwrap();
+        assert_eq!(restored, 2);
+        assert_eq!(fs::read(&shot).unwrap(), big_png);
+        assert_eq!(fs::read(&db_path).unwrap(), orig_db_bytes);
     }
 }
