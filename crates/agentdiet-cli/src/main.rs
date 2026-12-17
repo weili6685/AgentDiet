@@ -1,6 +1,9 @@
+use agentdiet_core::antigravity::compact_antigravity;
 use agentdiet_core::claude::compact_claude;
 use agentdiet_core::codex::{compact_codex, unarchive_codex};
-use agentdiet_core::cursor::compact_cursor;
+use agentdiet_core::cursor::{
+    SPEC_KIRO, SPEC_TRAE, SPEC_WINDSURF, compact_cursor, compact_vscode_state_db,
+};
 use agentdiet_core::guard::{restore_from_manifest, safe_trash_path};
 use agentdiet_core::protocol::{
     ActionKind, AuditReport, CompactMode, CompactOptions, CompactReport, SafetyTier, StreamEvent,
@@ -26,7 +29,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Read-only audit across Codex, Claude Code, Antigravity, Cursor, AI caches, and git worktrees.
+    /// Read-only audit across Codex, Claude Code, Antigravity, Cursor, WorkBuddy, OpenClaw, Qoder, Windsurf, Trae, Kiro, Cline/Roo, OpenCode, Cherry Studio, custom providers, AI caches, and git worktrees.
     Audit {
         /// Override home directory (defaults to $HOME).
         #[arg(long)]
@@ -181,6 +184,108 @@ enum CompactTarget {
         #[arg(long)]
         allow_while_running: bool,
         /// Actually run VACUUM and trash stale `state.vscdb.backup` (default is DRY-RUN).
+        #[arg(long)]
+        apply: bool,
+        /// Output format: table, json, or jsonl.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+
+    /// Losslessly compact Antigravity brain screenshots (.png/.jpg) and optional `state.vscdb` VACUUM (never touches conversations/transcripts).
+    Antigravity {
+        /// Path to Antigravity root (`~/.gemini/antigravity`) or `$HOME` (defaults to `$HOME`).
+        #[arg(long)]
+        antigravity_dir: Option<PathBuf>,
+        /// 3-tier policy: `smart` (default: quantize/resize auto-agent screenshots, keep user artifacts untouched),
+        /// `strip-agent` (1x1 strip auto-agent PNGs, keep user artifacts untouched),
+        /// or `archive` (quantize in-place + write full-pixel backup into `--archive-dir` / external SSD).
+        #[arg(long, value_enum, default_value_t = CliCompactMode::Smart)]
+        mode: CliCompactMode,
+        /// Max width/height in pixels for resized screenshots (default 1024).
+        #[arg(long, default_value_t = 1024)]
+        max_dim: u32,
+        /// JPEG quality (30-95) for JPEG screenshots (default 72).
+        #[arg(long, default_value_t = 72)]
+        quality: u8,
+        /// Skip image files smaller than this size in KB (default 150 KB).
+        #[arg(long, default_value_t = 150)]
+        min_kb: u64,
+        /// Also compact non-auto artifact images instead of keeping them 100% original pixels.
+        #[arg(long)]
+        no_preserve_user_images: bool,
+        /// Only compact media files older than N days (skips active conversations cleanly).
+        #[arg(long)]
+        older_than_days: Option<u64>,
+        /// Also run SQLite WAL checkpoint + VACUUM on `~/Library/Application Support/Antigravity/User/globalStorage/state.vscdb`.
+        #[arg(long)]
+        include_sqlite: bool,
+        /// Custom backup directory (defaults to `~/.gemini/antigravity/.agentdiet-backups/<timestamp>`).
+        #[arg(long)]
+        backup_dir: Option<PathBuf>,
+        /// Custom archive directory for `archive` mode (can point to an external SSD/NAS).
+        #[arg(long)]
+        archive_dir: Option<PathBuf>,
+        /// Bypass running-Antigravity guard when `--include-sqlite` is set or files are open.
+        #[arg(long)]
+        allow_while_running: bool,
+        /// Actually write compacted files (default is DRY-RUN).
+        #[arg(long)]
+        apply: bool,
+        /// Output format: table, json, or jsonl.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+
+    /// Losslessly compact Windsurf IDE `state.vscdb` (WAL checkpoint + VACUUM + SHA-256 backup).
+    Windsurf {
+        /// Path to Windsurf Application Support dir or $HOME (defaults to $HOME).
+        #[arg(long)]
+        windsurf_dir: Option<PathBuf>,
+        /// Custom backup directory for `state.vscdb`.
+        #[arg(long)]
+        backup_dir: Option<PathBuf>,
+        /// Bypass running-Windsurf guard.
+        #[arg(long)]
+        allow_while_running: bool,
+        /// Actually run VACUUM (default is DRY-RUN).
+        #[arg(long)]
+        apply: bool,
+        /// Output format: table, json, or jsonl.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+
+    /// Losslessly compact Trae IDE `state.vscdb` (WAL checkpoint + VACUUM + SHA-256 backup).
+    Trae {
+        /// Path to Trae Application Support dir or $HOME (defaults to $HOME).
+        #[arg(long)]
+        trae_dir: Option<PathBuf>,
+        /// Custom backup directory for `state.vscdb`.
+        #[arg(long)]
+        backup_dir: Option<PathBuf>,
+        /// Bypass running-Trae guard.
+        #[arg(long)]
+        allow_while_running: bool,
+        /// Actually run VACUUM (default is DRY-RUN).
+        #[arg(long)]
+        apply: bool,
+        /// Output format: table, json, or jsonl.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+
+    /// Losslessly compact Kiro IDE `state.vscdb` (WAL checkpoint + VACUUM + SHA-256 backup).
+    Kiro {
+        /// Path to Kiro Application Support dir or $HOME (defaults to $HOME).
+        #[arg(long)]
+        kiro_dir: Option<PathBuf>,
+        /// Custom backup directory for `state.vscdb`.
+        #[arg(long)]
+        backup_dir: Option<PathBuf>,
+        /// Bypass running-Kiro guard.
+        #[arg(long)]
+        allow_while_running: bool,
+        /// Actually run VACUUM (default is DRY-RUN).
         #[arg(long)]
         apply: bool,
         /// Output format: table, json, or jsonl.
@@ -350,6 +455,105 @@ fn main() -> Result<()> {
                     ..Default::default()
                 };
                 let report = compact_cursor(&target_dir, &opts)?;
+                emit_compact_report(report, format)?;
+            }
+            CompactTarget::Antigravity {
+                antigravity_dir,
+                mode,
+                max_dim,
+                quality,
+                min_kb,
+                no_preserve_user_images,
+                older_than_days,
+                include_sqlite,
+                backup_dir,
+                archive_dir,
+                allow_while_running,
+                apply,
+                format,
+            } => {
+                let target_dir = match antigravity_dir {
+                    Some(p) => p,
+                    None => default_home()?,
+                };
+                let opts = CompactOptions {
+                    mode: match mode {
+                        CliCompactMode::Smart => CompactMode::Smart,
+                        CliCompactMode::StripAgent => CompactMode::StripAgent,
+                        CliCompactMode::Archive => CompactMode::Archive,
+                    },
+                    max_dim: max_dim.clamp(128, 4096),
+                    jpeg_quality: quality.clamp(30, 95),
+                    dry_run: !apply,
+                    include_sqlite,
+                    backup_dir,
+                    archive_dir,
+                    min_file_bytes: min_kb.saturating_mul(1024),
+                    allow_while_running,
+                    preserve_user_images: !no_preserve_user_images,
+                    older_than_days,
+                };
+                let report = compact_antigravity(&target_dir, &opts)?;
+                emit_compact_report(report, format)?;
+            }
+            CompactTarget::Windsurf {
+                windsurf_dir,
+                backup_dir,
+                allow_while_running,
+                apply,
+                format,
+            } => {
+                let target_dir = match windsurf_dir {
+                    Some(p) => p,
+                    None => default_home()?,
+                };
+                let opts = CompactOptions {
+                    dry_run: !apply,
+                    backup_dir,
+                    allow_while_running,
+                    ..Default::default()
+                };
+                let report = compact_vscode_state_db(SPEC_WINDSURF, &target_dir, &opts)?;
+                emit_compact_report(report, format)?;
+            }
+            CompactTarget::Trae {
+                trae_dir,
+                backup_dir,
+                allow_while_running,
+                apply,
+                format,
+            } => {
+                let target_dir = match trae_dir {
+                    Some(p) => p,
+                    None => default_home()?,
+                };
+                let opts = CompactOptions {
+                    dry_run: !apply,
+                    backup_dir,
+                    allow_while_running,
+                    ..Default::default()
+                };
+                let report = compact_vscode_state_db(SPEC_TRAE, &target_dir, &opts)?;
+                emit_compact_report(report, format)?;
+            }
+            CompactTarget::Kiro {
+                kiro_dir,
+                backup_dir,
+                allow_while_running,
+                apply,
+                format,
+            } => {
+                let target_dir = match kiro_dir {
+                    Some(p) => p,
+                    None => default_home()?,
+                };
+                let opts = CompactOptions {
+                    dry_run: !apply,
+                    backup_dir,
+                    allow_while_running,
+                    ..Default::default()
+                };
+                let report = compact_vscode_state_db(SPEC_KIRO, &target_dir, &opts)?;
                 emit_compact_report(report, format)?;
             }
         },
@@ -580,12 +784,19 @@ fn print_compact_table(report: &CompactReport) {
             .map(|d| format!(", older_than_days={d}"))
             .unwrap_or_default()
     );
+    let unit_label = match report.provider.as_str() {
+        "codex" => "Rollouts",
+        "claude" => "Sessions",
+        "antigravity" => "Media files",
+        "cursor" | "windsurf" | "trae" | "kiro" => "DB files",
+        _ => "Files",
+    };
     println!(
-        "  Rollouts scanned: {}  |  eligible/modified: {}  |  skipped recent: {}",
+        "  {unit_label} scanned: {}  |  eligible/modified: {}  |  skipped recent: {}",
         report.files_scanned, report.files_modified, report.files_skipped_recent
     );
     println!(
-        "  Rollouts: {} -> {}  (saved {}, -{pct:.1}%)",
+        "  {unit_label}: {} -> {}  (saved {}, -{pct:.1}%)",
         format_bytes(report.original_bytes),
         format_bytes(report.compacted_bytes),
         format_bytes(report.bytes_saved),
@@ -659,6 +870,10 @@ fn print_compact_table(report: &CompactReport) {
         let app_name = match report.provider.as_str() {
             "claude" => "Claude Code",
             "cursor" => "Cursor",
+            "antigravity" => "Antigravity",
+            "windsurf" => "Windsurf",
+            "trae" => "Trae",
+            "kiro" => "Kiro",
             _ => "Codex",
         };
         println!(

@@ -36,8 +36,8 @@ struct L10n {
     // Overview
     var scanningText: String {
         isZh
-            ? "正在只读体检 Codex、Claude Code、Cursor 与 Git Worktrees..."
-            : "Scanning Codex, Claude Code, Cursor & Git Worktrees..."
+            ? "正在只读体检 Codex、Claude、Antigravity、WorkBuddy 等 12+ AI 助手..."
+            : "Scanning Codex, Claude, Antigravity, WorkBuddy & 12+ AI Agents..."
     }
     var noScanYet: String { isZh ? "暂无扫描数据" : "No scan data yet" }
     var runAuditBtn: String { isZh ? "开始只读体检" : "Run Session-Sacred Audit" }
@@ -111,8 +111,17 @@ struct L10n {
     var toggleSkip14d: String {
         isZh ? "跳过近 14 天活跃会话（整条分页链不动）" : "Skip active threads from last 14 days"
     }
-    var toggleSqlite: String {
-        isZh ? "同步压缩 thread_history_1.sqlite + VACUUM" : "Compact thread_history_1.sqlite + VACUUM"
+    func toggleSqlite(for provider: CompactProvider) -> String {
+        switch provider {
+        case .antigravity:
+            return isZh
+                ? "同步 VACUUM Antigravity state.vscdb"
+                : "Also VACUUM Antigravity state.vscdb"
+        default:
+            return isZh
+                ? "同步压缩 thread_history_1.sqlite + VACUUM"
+                : "Compact thread_history_1.sqlite + VACUUM"
+        }
     }
     var chooseFolder: String { isZh ? "选择目录..." : "Choose..." }
     var defaultArchiveHint: String {

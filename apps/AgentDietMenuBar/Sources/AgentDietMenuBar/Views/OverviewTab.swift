@@ -230,7 +230,7 @@ struct OverviewTab: View {
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                     }
-                    ForEach(items.prefix(4)) { f in
+                    ForEach(items.prefix(8)) { f in
                         HStack {
                             Text(f.label)
                                 .font(.system(size: 11))
@@ -246,6 +246,12 @@ struct OverviewTab: View {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(Color.green.opacity(0.06))
                         )
+                    }
+                    if items.count > 8 {
+                        Text(state.language == .zh ? "另有 \(items.count - 8) 项安全缓存将被一并移入废纸篓" : "+ \(items.count - 8) more safe caches included")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 4)
                     }
                 }
             }

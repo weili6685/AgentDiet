@@ -9,31 +9,92 @@ use crate::guard::{
 };
 use crate::protocol::{CompactOptions, CompactReport, FileCompactOutcome};
 
-/// Resolve Cursor's `User/globalStorage` directory from either a home directory or a direct Cursor support path.
-pub fn resolve_cursor_global_storage(cursor_or_home: &Path) -> PathBuf {
-    if cursor_or_home.join("state.vscdb").exists() {
-        return cursor_or_home.to_path_buf();
+/// Specification for any VS Code-fork AI IDE that stores state in `User/globalStorage/state.vscdb`.
+#[derive(Debug, Clone, Copy)]
+pub struct VscodeIdeSpec {
+    pub provider_id: &'static str,
+    pub display_name: &'static str,
+    pub app_support_dir: &'static str,
+    pub process_pattern: &'static str,
+}
+
+pub const SPEC_CURSOR: VscodeIdeSpec = VscodeIdeSpec {
+    provider_id: "cursor",
+    display_name: "Cursor",
+    app_support_dir: "Cursor",
+    process_pattern: "Cursor.app",
+};
+
+pub const SPEC_WINDSURF: VscodeIdeSpec = VscodeIdeSpec {
+    provider_id: "windsurf",
+    display_name: "Windsurf",
+    app_support_dir: "Windsurf",
+    process_pattern: "Windsurf.app",
+};
+
+pub const SPEC_TRAE: VscodeIdeSpec = VscodeIdeSpec {
+    provider_id: "trae",
+    display_name: "Trae",
+    app_support_dir: "Trae",
+    process_pattern: "Trae.app",
+};
+
+pub const SPEC_KIRO: VscodeIdeSpec = VscodeIdeSpec {
+    provider_id: "kiro",
+    display_name: "Kiro",
+    app_support_dir: "Kiro",
+    process_pattern: "Kiro.app",
+};
+
+pub const SPEC_ANTIGRAVITY: VscodeIdeSpec = VscodeIdeSpec {
+    provider_id: "antigravity",
+    display_name: "Antigravity",
+    app_support_dir: "Antigravity",
+    process_pattern: "Antigravity.app",
+};
+
+/// Resolve a VS Code-fork IDE's `User/globalStorage` directory from either `$HOME` or a direct path.
+pub fn resolve_vscode_global_storage(dir_or_home: &Path, app_support_dir: &str) -> PathBuf {
+    if dir_or_home.join("state.vscdb").exists() {
+        return dir_or_home.to_path_buf();
     }
-    let direct = cursor_or_home.join("User/globalStorage");
+    let direct = dir_or_home.join("User/globalStorage");
     if direct.exists() {
         return direct;
     }
-    cursor_or_home.join("Library/Application Support/Cursor/User/globalStorage")
+    dir_or_home
+        .join("Library/Application Support")
+        .join(app_support_dir)
+        .join("User/globalStorage")
 }
 
-/// Losslessly compact Cursor IDE local storage (`state.vscdb` + stale `state.vscdb.backup`):
+/// Resolve Cursor's `User/globalStorage` directory from either a home directory or a direct Cursor support path.
+pub fn resolve_cursor_global_storage(cursor_or_home: &Path) -> PathBuf {
+    resolve_vscode_global_storage(cursor_or_home, SPEC_CURSOR.app_support_dir)
+}
+
+/// Losslessly compact Cursor IDE local storage (`state.vscdb` + stale `state.vscdb.backup`).
+pub fn compact_cursor(cursor_or_home: &Path, opts: &CompactOptions) -> Result<CompactReport> {
+    compact_vscode_state_db(SPEC_CURSOR, cursor_or_home, opts)
+}
+
+/// Losslessly compact any VS Code-fork AI IDE's `state.vscdb` (Cursor / Windsurf / Trae / Kiro / Antigravity):
 /// - Never deletes Composer/Agent chat histories inside `state.vscdb` (`Session-Sacred`)
-/// - Moves stale `state.vscdb.backup` (no longer used by modern Cursor) to OS Trash
+/// - Moves stale `state.vscdb.backup` to OS Trash
 /// - Runs `PRAGMA wal_checkpoint(TRUNCATE)`, integrity check, atomic SHA-256 backup, and `VACUUM`
 ///   on `state.vscdb` to return internal SQLite freelist pages back to macOS.
-pub fn compact_cursor(cursor_or_home: &Path, opts: &CompactOptions) -> Result<CompactReport> {
+pub fn compact_vscode_state_db(
+    spec: VscodeIdeSpec,
+    dir_or_home: &Path,
+    opts: &CompactOptions,
+) -> Result<CompactReport> {
     if !opts.dry_run && !opts.allow_while_running {
-        if is_process_running("Cursor.app") {
-            return Err(GuardError::AppRunning("Cursor".into()).into());
+        if is_process_running(spec.process_pattern) {
+            return Err(GuardError::AppRunning(spec.display_name.into()).into());
         }
     }
 
-    let global_storage = resolve_cursor_global_storage(cursor_or_home);
+    let global_storage = resolve_vscode_global_storage(dir_or_home, spec.app_support_dir);
     let db_path = global_storage.join("state.vscdb");
     let stale_backup = global_storage.join("state.vscdb.backup");
 
@@ -129,14 +190,17 @@ pub fn compact_cursor(cursor_or_home: &Path, opts: &CompactOptions) -> Result<Co
             });
         } else {
             // Checkpoint WAL so backup is self-contained & verify integrity before touching DB
-            {
-                let pre = Connection::open(&db_path).context("open Cursor state.vscdb")?;
-                let _ = pre.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-                let check: String = pre.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
-                if check != "ok" {
-                    anyhow::bail!("Cursor state.vscdb integrity_check failed before VACUUM: {check}");
-                }
+            let pre = Connection::open(&db_path)
+                .with_context(|| format!("open {} state.vscdb", spec.display_name))?;
+            let _ = pre.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            let check: String = pre.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+            if check != "ok" {
+                anyhow::bail!(
+                    "{} state.vscdb integrity_check failed before VACUUM: {check}",
+                    spec.display_name
+                );
             }
+            drop(pre);
 
             let orig_bytes = fs::read(&db_path)?;
             let orig_hash = sha256_bytes(&orig_bytes);
@@ -144,11 +208,15 @@ pub fn compact_cursor(cursor_or_home: &Path, opts: &CompactOptions) -> Result<Co
             let backup_path = backup_dir.join(format!("{}_state.vscdb", &orig_hash[..12]));
             fs::write(&backup_path, &orig_bytes)?;
 
-            let conn = Connection::open(&db_path).context("reopen Cursor state.vscdb")?;
+            let conn = Connection::open(&db_path)
+                .with_context(|| format!("reopen {} state.vscdb", spec.display_name))?;
             conn.execute_batch("VACUUM;")?;
             let post_check: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
             if post_check != "ok" {
-                anyhow::bail!("Cursor state.vscdb integrity_check failed after VACUUM: {post_check}");
+                anyhow::bail!(
+                    "{} state.vscdb integrity_check failed after VACUUM: {post_check}",
+                    spec.display_name
+                );
             }
             drop(conn);
 
@@ -189,7 +257,7 @@ pub fn compact_cursor(cursor_or_home: &Path, opts: &CompactOptions) -> Result<Co
         let manifest_path = backup_dir.join("restore_manifest.json");
         let manifest = RestoreManifest {
             created_at: Utc::now(),
-            provider: "cursor".into(),
+            provider: spec.provider_id.into(),
             entries: backup_entries,
         };
         fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
@@ -199,7 +267,7 @@ pub fn compact_cursor(cursor_or_home: &Path, opts: &CompactOptions) -> Result<Co
     };
 
     Ok(CompactReport {
-        provider: "cursor".into(),
+        provider: spec.provider_id.into(),
         mode: opts.mode,
         dry_run: opts.dry_run,
         preserve_user_images: opts.preserve_user_images,

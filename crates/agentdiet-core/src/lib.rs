@@ -1,6 +1,8 @@
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
+pub mod custom;
 pub mod guard;
 pub mod protocol;
 pub mod providers;
@@ -37,6 +39,9 @@ pub fn run_audit(home: &Path, extra_worktree_roots: &[PathBuf]) -> AuditReport {
     findings.extend(providers::audit_claude(home));
     findings.extend(providers::audit_antigravity(home));
     findings.extend(providers::audit_cursor(home));
+    findings.extend(providers::audit_workbuddy(home));
+    findings.extend(providers::audit_more_agents(home));
+    findings.extend(custom::audit_custom_providers(home));
     findings.extend(providers::audit_ai_caches(home));
 
     findings.sort_by(|a, b| b.physical_bytes.cmp(&a.physical_bytes));

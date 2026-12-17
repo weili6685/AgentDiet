@@ -213,6 +213,34 @@ pub fn audit_antigravity(home: &Path) -> Vec<Finding> {
         }
     }
 
+    let ag_app_support = home.join("Library/Application Support/Antigravity");
+    if ag_app_support.exists() {
+        findings.extend(audit_vscode_support_dir(
+            "antigravity",
+            "Antigravity",
+            &ag_app_support,
+            "agentdiet compact antigravity --include-sqlite --apply",
+        ));
+    }
+
+    let ag_dot_ext = home.join(".antigravity/extensions");
+    if ag_dot_ext.exists() {
+        let bytes = dir_physical_bytes(&ag_dot_ext);
+        if bytes >= 50 * 1024 * 1024 {
+            findings.push(Finding {
+                id: "antigravity:extensions".into(),
+                provider: "antigravity".into(),
+                label: "Antigravity IDE Extensions".into(),
+                path: ag_dot_ext,
+                physical_bytes: bytes,
+                tier: SafetyTier::Review,
+                action: ActionKind::NeverDelete,
+                reason: "Installed Antigravity extensions; uninstall unused extensions from inside Antigravity.".into(),
+                evidence: vec!["IDE extensions directory".into()],
+            });
+        }
+    }
+
     let updater = home.join("Library/Caches/antigravity-updater");
     if updater.exists() {
         let bytes = dir_physical_bytes(&updater);
@@ -234,41 +262,63 @@ pub fn audit_antigravity(home: &Path) -> Vec<Finding> {
     findings
 }
 
-/// Audit Cursor IDE storage (`state.vscdb` + Electron caches).
-pub fn audit_cursor(home: &Path) -> Vec<Finding> {
+/// Shared read-only auditor for VS Code-fork AI IDEs (Cursor / Antigravity / Windsurf / Trae / Kiro).
+fn audit_vscode_support_dir(
+    provider_id: &str,
+    display_name: &str,
+    app_support: &Path,
+    vacuum_cmd: &str,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let app_support = home.join("Library/Application Support/Cursor");
-    if !app_support.exists() {
-        return findings;
-    }
-
     let state_db = app_support.join("User/globalStorage/state.vscdb");
     if state_db.exists() {
         let bytes = dir_physical_bytes(&state_db);
-        let mut evidence = vec!["Global Cursor SQLite state (cursorDiskKV)".into()];
-        if let Ok(conn) = Connection::open_with_flags(
-            &state_db,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        ) {
-            let page_sz: u64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap_or(4096);
-            let pages: u64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap_or(0);
-            let free: u64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap_or(0);
-            evidence.push(format!(
-                "pages={pages}, reclaimable freelist via VACUUM={}",
-                format_bytes(free * page_sz)
-            ));
+        if bytes > 0 {
+            let mut evidence = vec![format!("Global {display_name} SQLite state (state.vscdb)")];
+            if let Ok(conn) = Connection::open_with_flags(
+                &state_db,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            ) {
+                let page_sz: u64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap_or(4096);
+                let pages: u64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap_or(0);
+                let free: u64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap_or(0);
+                evidence.push(format!(
+                    "pages={pages}, reclaimable freelist via VACUUM={}",
+                    format_bytes(free * page_sz)
+                ));
+            }
+            findings.push(Finding {
+                id: format!("{provider_id}:state_vscdb"),
+                provider: provider_id.into(),
+                label: format!("{display_name} Global State DB (Session-Sacred)"),
+                path: state_db,
+                physical_bytes: bytes,
+                tier: SafetyTier::Protected,
+                action: ActionKind::VacuumSqlite,
+                reason: format!(
+                    "Contains {display_name} agent/chat histories — NEVER deleted; quit {display_name} and run `{vacuum_cmd}` to reclaim bloat."
+                ),
+                evidence,
+            });
         }
-        findings.push(Finding {
-            id: "cursor:state_vscdb".into(),
-            provider: "cursor".into(),
-            label: "Cursor Global State DB (Session-Sacred)".into(),
-            path: state_db,
-            physical_bytes: bytes,
-            tier: SafetyTier::Protected,
-            action: ActionKind::VacuumSqlite,
-            reason: "Contains Composer/Agent histories — NEVER deleted; quit Cursor and run `agentdiet compact cursor --apply` (VACUUM) to reclaim bloat.".into(),
-            evidence,
-        });
+    }
+
+    let ws_storage = app_support.join("User/workspaceStorage");
+    if ws_storage.exists() {
+        let bytes = dir_physical_bytes(&ws_storage);
+        if bytes >= 20 * 1024 * 1024 {
+            findings.push(Finding {
+                id: format!("{provider_id}:workspace_storage"),
+                provider: provider_id.into(),
+                label: format!("{display_name} Workspace Storage (Session-Sacred)"),
+                path: ws_storage,
+                physical_bytes: bytes,
+                tier: SafetyTier::Protected,
+                action: ActionKind::NeverDelete,
+                reason: format!("Per-workspace {display_name} state & chat indexes — NEVER deleted."),
+                evidence: vec!["Protected by Session-Sacred hard guard".into()],
+            });
+        }
     }
 
     let stale_backup = app_support.join("User/globalStorage/state.vscdb.backup");
@@ -276,36 +326,389 @@ pub fn audit_cursor(home: &Path) -> Vec<Finding> {
         let bytes = dir_physical_bytes(&stale_backup);
         if bytes >= 10 * 1024 * 1024 {
             findings.push(Finding {
-                id: "cursor:state_vscdb_backup".into(),
-                provider: "cursor".into(),
-                label: "Cursor Stale state.vscdb.backup".into(),
+                id: format!("{provider_id}:state_vscdb_backup"),
+                provider: provider_id.into(),
+                label: format!("{display_name} Stale state.vscdb.backup"),
                 path: stale_backup,
                 physical_bytes: bytes,
                 tier: SafetyTier::Safe,
                 action: ActionKind::TrashPath,
-                reason: "Legacy duplicate database backup left behind by older Cursor builds; safe to trash when Cursor is closed.".into(),
-                evidence: vec!["Reclaimable via `agentdiet compact cursor --apply` or `clean-safe`".into()],
+                reason: format!("Legacy duplicate database backup left behind by {display_name}; safe to trash when closed."),
+                evidence: vec![format!("Reclaimable via `{vacuum_cmd}` or `clean-safe`")],
             });
         }
     }
 
-    for sub in ["Cache", "CachedData", "Code Cache", "GPUCache"] {
+    for sub in ["Cache", "CachedData", "Code Cache", "GPUCache", "logs"] {
         let p = app_support.join(sub);
         if p.exists() {
             let bytes = dir_physical_bytes(&p);
             if bytes >= 20 * 1024 * 1024 {
                 findings.push(Finding {
-                    id: format!("cursor:{sub}"),
-                    provider: "cursor".into(),
-                    label: format!("Cursor Electron {sub}"),
+                    id: format!("{provider_id}:{}", sub.to_ascii_lowercase().replace(' ', "_")),
+                    provider: provider_id.into(),
+                    label: format!("{display_name} Electron {sub}"),
                     path: p,
                     physical_bytes: bytes,
                     tier: SafetyTier::Safe,
                     action: ActionKind::TrashPath,
-                    reason: "Rebuildable Chromium/Electron cache.".into(),
-                    evidence: vec!["Safe to clean when Cursor is closed".into()],
+                    reason: format!("Rebuildable {display_name} runtime cache/logs."),
+                    evidence: vec![format!("Safe to clean when {display_name} is closed")],
                 });
             }
+        }
+    }
+
+    findings
+}
+
+/// Audit Cursor IDE storage (`state.vscdb` + Electron caches).
+pub fn audit_cursor(home: &Path) -> Vec<Finding> {
+    let app_support = home.join("Library/Application Support/Cursor");
+    if !app_support.exists() {
+        return Vec::new();
+    }
+    audit_vscode_support_dir(
+        "cursor",
+        "Cursor",
+        &app_support,
+        "agentdiet compact cursor --apply",
+    )
+}
+
+/// Audit WorkBuddy / CodeBuddy local storage (`~/.workbuddy`, `~/.workbuddy-ai`, `~/WorkBuddy`, `CodeBuddyExtension`).
+pub fn audit_workbuddy(home: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+
+    for (id_suffix, dir_name) in [("dot", ".workbuddy"), ("ai", ".workbuddy-ai")] {
+        let root = home.join(dir_name);
+        if !root.exists() {
+            continue;
+        }
+        let safe_names = ["logs", "cache", "tmp", "Cache", "Code Cache", "GPUCache"];
+        let mut safe_bytes_sum = 0u64;
+        for s in safe_names {
+            let sp = root.join(s);
+            if sp.exists() {
+                let bytes = dir_physical_bytes(&sp);
+                safe_bytes_sum += bytes;
+                if bytes >= 5 * 1024 * 1024 {
+                    findings.push(Finding {
+                        id: format!("workbuddy:{id_suffix}:{}", s.to_ascii_lowercase().replace(' ', "_")),
+                        provider: "workbuddy".into(),
+                        label: format!("WorkBuddy {s} Cache"),
+                        path: sp,
+                        physical_bytes: bytes,
+                        tier: SafetyTier::Safe,
+                        action: ActionKind::TrashPath,
+                        reason: "Rebuildable WorkBuddy cache/logs.".into(),
+                        evidence: vec!["Safe to move to Trash when WorkBuddy is idle".into()],
+                    });
+                }
+            }
+        }
+        let total = dir_physical_bytes(&root);
+        let protected = total.saturating_sub(safe_bytes_sum);
+        if protected > 0 {
+            findings.push(Finding {
+                id: format!("workbuddy:{id_suffix}:data"),
+                provider: "workbuddy".into(),
+                label: format!("WorkBuddy Local Data ({dir_name}) (Session-Sacred)"),
+                path: root,
+                physical_bytes: protected,
+                tier: SafetyTier::Protected,
+                action: ActionKind::NeverDelete,
+                reason: "WorkBuddy conversations, memory, and database records — NEVER deleted.".into(),
+                evidence: vec!["Protected by Session-Sacred hard guard".into()],
+            });
+        }
+    }
+
+    let wb_ws = home.join("WorkBuddy");
+    if wb_ws.exists() {
+        let bytes = dir_physical_bytes(&wb_ws);
+        if bytes > 0 {
+            findings.push(Finding {
+                id: "workbuddy:workspace".into(),
+                provider: "workbuddy".into(),
+                label: "WorkBuddy Task Workspaces (~/WorkBuddy) (Session-Sacred)".into(),
+                path: wb_ws,
+                physical_bytes: bytes,
+                tier: SafetyTier::Protected,
+                action: ActionKind::NeverDelete,
+                reason: "User task outputs & workspaces created by WorkBuddy — NEVER deleted.".into(),
+                evidence: vec!["User workspace output".into()],
+            });
+        }
+    }
+
+    let cb_ext = home.join("Library/Application Support/CodeBuddyExtension");
+    if cb_ext.exists() {
+        let bytes = dir_physical_bytes(&cb_ext);
+        if bytes > 0 {
+            findings.push(Finding {
+                id: "workbuddy:codebuddy_ext".into(),
+                provider: "workbuddy".into(),
+                label: "CodeBuddy Extension Data (Session-Sacred)".into(),
+                path: cb_ext,
+                physical_bytes: bytes,
+                tier: SafetyTier::Protected,
+                action: ActionKind::NeverDelete,
+                reason: "CodeBuddy / WorkBuddy extension state & histories — NEVER deleted.".into(),
+                evidence: vec!["Protected by Session-Sacred hard guard".into()],
+            });
+        }
+    }
+
+    let wb_app = home.join("Library/Application Support/WorkBuddy");
+    if wb_app.exists() {
+        for sub in ["Cache", "CachedData", "Code Cache", "GPUCache", "logs"] {
+            let p = wb_app.join(sub);
+            if p.exists() {
+                let bytes = dir_physical_bytes(&p);
+                if bytes >= 10 * 1024 * 1024 {
+                    findings.push(Finding {
+                        id: format!("workbuddy:app_{}", sub.to_ascii_lowercase().replace(' ', "_")),
+                        provider: "workbuddy".into(),
+                        label: format!("WorkBuddy Electron {sub}"),
+                        path: p,
+                        physical_bytes: bytes,
+                        tier: SafetyTier::Safe,
+                        action: ActionKind::TrashPath,
+                        reason: "Rebuildable WorkBuddy desktop runtime cache.".into(),
+                        evidence: vec!["Electron cache".into()],
+                    });
+                }
+            }
+        }
+    }
+
+    findings
+}
+
+/// Audit OpenClaw (`~/.openclaw`), Qoder (`~/.qoder-cn` / `~/.qoder`), VS Code AI IDEs
+/// (Windsurf / Trae / Kiro), Cline / Roo Code, OpenCode, and Cherry Studio.
+pub fn audit_more_agents(home: &Path) -> Vec<Finding> {
+    let mut findings = Vec::new();
+
+    // 1. OpenClaw (~/.openclaw)
+    let openclaw = home.join(".openclaw");
+    if openclaw.exists() {
+        for (sub, label) in [
+            ("agents", "OpenClaw Agent Sessions (Session-Sacred)"),
+            ("memory", "OpenClaw Memory Store (Session-Sacred)"),
+            ("workspace", "OpenClaw Workspace (Session-Sacred)"),
+        ] {
+            let p = openclaw.join(sub);
+            if p.exists() {
+                let bytes = dir_physical_bytes(&p);
+                if bytes > 0 {
+                    findings.push(Finding {
+                        id: format!("openclaw:{sub}"),
+                        provider: "openclaw".into(),
+                        label: label.into(),
+                        path: p,
+                        physical_bytes: bytes,
+                        tier: SafetyTier::Protected,
+                        action: ActionKind::NeverDelete,
+                        reason: "OpenClaw agent conversations & memory — NEVER deleted.".into(),
+                        evidence: vec!["Protected by Session-Sacred hard guard".into()],
+                    });
+                }
+            }
+        }
+        for (sub, label) in [
+            ("logs", "OpenClaw Logs"),
+            ("browser", "OpenClaw Browser Profile Cache"),
+        ] {
+            let p = openclaw.join(sub);
+            if p.exists() {
+                let bytes = dir_physical_bytes(&p);
+                if bytes >= 10 * 1024 * 1024 {
+                    findings.push(Finding {
+                        id: format!("openclaw:{sub}"),
+                        provider: "openclaw".into(),
+                        label: label.into(),
+                        path: p,
+                        physical_bytes: bytes,
+                        tier: SafetyTier::Safe,
+                        action: ActionKind::TrashPath,
+                        reason: "Rebuildable OpenClaw logs/browser runtime cache.".into(),
+                        evidence: vec!["Safe to move to Trash when OpenClaw is idle".into()],
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Qoder (~/.qoder-cn, ~/.qoder, ~/Library/Caches/QoderCN)
+    for (suffix, dir_name) in [("cn", ".qoder-cn"), ("global", ".qoder")] {
+        let qroot = home.join(dir_name);
+        if !qroot.exists() {
+            continue;
+        }
+        for sub in ["sessions", "session-env"] {
+            let p = qroot.join(sub);
+            if p.exists() {
+                let bytes = dir_physical_bytes(&p);
+                if bytes > 0 {
+                    findings.push(Finding {
+                        id: format!("qoder:{suffix}:{sub}"),
+                        provider: "qoder".into(),
+                        label: format!("Qoder Sessions ({dir_name}/{sub}) (Session-Sacred)"),
+                        path: p,
+                        physical_bytes: bytes,
+                        tier: SafetyTier::Protected,
+                        action: ActionKind::NeverDelete,
+                        reason: "Qoder local session state — NEVER deleted.".into(),
+                        evidence: vec!["Protected by Session-Sacred hard guard".into()],
+                    });
+                }
+            }
+        }
+        let shared = qroot.join("shared_client");
+        if shared.exists() {
+            let bytes = dir_physical_bytes(&shared);
+            if bytes >= 50 * 1024 * 1024 {
+                findings.push(Finding {
+                    id: format!("qoder:{suffix}:shared_client"),
+                    provider: "qoder".into(),
+                    label: "Qoder Local Runtime Client".into(),
+                    path: shared,
+                    physical_bytes: bytes,
+                    tier: SafetyTier::Review,
+                    action: ActionKind::NeverDelete,
+                    reason: "Qoder runtime binaries; managed by Qoder itself.".into(),
+                    evidence: vec!["Runtime client bundle".into()],
+                });
+            }
+        }
+    }
+    for cache_name in ["QoderCN", "Qoder"] {
+        let p = home.join("Library/Caches").join(cache_name);
+        if p.exists() {
+            let bytes = dir_physical_bytes(&p);
+            if bytes >= 10 * 1024 * 1024 {
+                findings.push(Finding {
+                    id: format!("qoder:cache_{}", cache_name.to_ascii_lowercase()),
+                    provider: "qoder".into(),
+                    label: format!("Qoder Cache ({cache_name})"),
+                    path: p,
+                    physical_bytes: bytes,
+                    tier: SafetyTier::Safe,
+                    action: ActionKind::TrashPath,
+                    reason: "Rebuildable Qoder cache.".into(),
+                    evidence: vec!["Safe to move to Trash".into()],
+                });
+            }
+        }
+    }
+
+    // 3. VS Code-fork AI IDEs (Windsurf, Trae, Kiro) — full SQLite VACUUM + Electron cache audit
+    for (id, name, dir_name) in [
+        ("windsurf", "Windsurf", "Windsurf"),
+        ("trae", "Trae", "Trae"),
+        ("kiro", "Kiro", "Kiro"),
+    ] {
+        let app_support = home.join("Library/Application Support").join(dir_name);
+        if app_support.exists() {
+            findings.extend(audit_vscode_support_dir(
+                id,
+                name,
+                &app_support,
+                &format!("agentdiet compact {id} --apply"),
+            ));
+        }
+    }
+
+    // 4. Cline & Roo Code extension task histories inside VS Code / Cursor / Windsurf
+    for host in ["Code", "Cursor", "Windsurf", "Trae", "Antigravity"] {
+        let gs = home
+            .join("Library/Application Support")
+            .join(host)
+            .join("User/globalStorage");
+        for (ext_id, prov, label) in [
+            ("saoudrizwan.claude-dev/tasks", "cline", "Cline Task Histories"),
+            ("rooveterinaryinc.roo-cline/tasks", "roo-code", "Roo Code Task Histories"),
+        ] {
+            let p = gs.join(ext_id);
+            if p.exists() {
+                let bytes = dir_physical_bytes(&p);
+                if bytes > 0 {
+                    findings.push(Finding {
+                        id: format!("{prov}:{}:tasks", host.to_ascii_lowercase()),
+                        provider: prov.into(),
+                        label: format!("{label} in {host} (Session-Sacred)"),
+                        path: p,
+                        physical_bytes: bytes,
+                        tier: SafetyTier::Protected,
+                        action: ActionKind::NeverDelete,
+                        reason: "Local Cline/Roo conversation task logs — NEVER deleted.".into(),
+                        evidence: vec!["Protected by Session-Sacred hard guard".into()],
+                    });
+                }
+            }
+        }
+    }
+
+    // 5. OpenCode (~/.local/share/opencode & ~/.opencode)
+    for (suffix, rel) in [("share", ".local/share/opencode"), ("dot", ".opencode")] {
+        let p = home.join(rel);
+        if p.exists() {
+            let bytes = dir_physical_bytes(&p);
+            if bytes > 0 {
+                findings.push(Finding {
+                    id: format!("opencode:{suffix}"),
+                    provider: "opencode".into(),
+                    label: format!("OpenCode Sessions ({rel}) (Session-Sacred)"),
+                    path: p,
+                    physical_bytes: bytes,
+                    tier: SafetyTier::Protected,
+                    action: ActionKind::NeverDelete,
+                    reason: "OpenCode local conversation storage — NEVER deleted.".into(),
+                    evidence: vec!["Protected by Session-Sacred hard guard".into()],
+                });
+            }
+        }
+    }
+
+    // 6. Cherry Studio (~/Library/Application Support/CherryStudio)
+    let cherry = home.join("Library/Application Support/CherryStudio");
+    if cherry.exists() {
+        let mut safe_sum = 0u64;
+        for sub in ["Cache", "Code Cache", "GPUCache", "logs"] {
+            let sp = cherry.join(sub);
+            if sp.exists() {
+                let bytes = dir_physical_bytes(&sp);
+                safe_sum += bytes;
+                if bytes >= 20 * 1024 * 1024 {
+                    findings.push(Finding {
+                        id: format!("cherrystudio:{}", sub.to_ascii_lowercase().replace(' ', "_")),
+                        provider: "cherrystudio".into(),
+                        label: format!("Cherry Studio {sub}"),
+                        path: sp,
+                        physical_bytes: bytes,
+                        tier: SafetyTier::Safe,
+                        action: ActionKind::TrashPath,
+                        reason: "Rebuildable Cherry Studio Electron cache.".into(),
+                        evidence: vec!["Electron cache".into()],
+                    });
+                }
+            }
+        }
+        let protected = dir_physical_bytes(&cherry).saturating_sub(safe_sum);
+        if protected > 0 {
+            findings.push(Finding {
+                id: "cherrystudio:data".into(),
+                provider: "cherrystudio".into(),
+                label: "Cherry Studio Conversations & Knowledge Base (Session-Sacred)".into(),
+                path: cherry,
+                physical_bytes: protected,
+                tier: SafetyTier::Protected,
+                action: ActionKind::NeverDelete,
+                reason: "Cherry Studio local chats & IndexedDB — NEVER deleted.".into(),
+                evidence: vec!["Protected by Session-Sacred hard guard".into()],
+            });
         }
     }
 

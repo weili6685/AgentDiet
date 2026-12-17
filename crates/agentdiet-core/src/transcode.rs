@@ -295,6 +295,21 @@ fn transcode_data_uri_impl(uri: &str, max_dim: u32, jpeg_quality: u8) -> Result<
     Ok(format!("data:image/jpeg;base64,{}", B64.encode(&jpg_bytes)))
 }
 
+/// Quantize standalone PNG bytes in-place into a compact 8-bit indexed PNG (keeping valid PNG format).
+/// Returns `Ok(new_bytes)` only when decoded successfully.
+pub fn quantize_png_bytes(raw: &[u8], max_dim: u32) -> Result<Vec<u8>, String> {
+    let img = image::load_from_memory(raw).map_err(|e| e.to_string())?;
+    let resized = resize_if_needed(img, max_dim);
+    encode_quantized_png(&resized)
+}
+
+/// Recompress standalone JPEG bytes with optional max dimension downscale.
+pub fn recompress_jpeg_bytes(raw: &[u8], max_dim: u32, quality: u8) -> Result<Vec<u8>, String> {
+    let img = image::load_from_memory(raw).map_err(|e| e.to_string())?;
+    let resized = resize_if_needed(img, max_dim);
+    encode_jpeg(&resized, quality)
+}
+
 fn transcode_raw_b64_impl(
     b64: &str,
     fmt: RawImageFormat,

@@ -20,7 +20,7 @@ pub enum GuardError {
     Io(#[from] std::io::Error),
 }
 
-/// Hard-coded Session-Sacred protection patterns.
+/// Hard-coded Session-Sacred protection patterns across all major AI Coding Agents.
 /// No deletion engine is EVER permitted to trash or remove any path matching these rules.
 const SACRED_PATH_MARKERS: &[&str] = &[
     "/.codex/sessions",
@@ -29,14 +29,53 @@ const SACRED_PATH_MARKERS: &[&str] = &[
     "/.codex/state_",
     "/.gemini/antigravity/conversations",
     "/.gemini/antigravity/brain",
+    "/application support/antigravity/user/globalstorage/state.vscdb",
+    "/application support/antigravity/user/workspacestorage",
     "/.claude/projects",
     "/.claude/sessions",
     "/.claude-mem",
     "/application support/cursor/user/globalstorage/state.vscdb",
     "/application support/cursor/user/workspacestorage",
+    "/application support/windsurf/user/globalstorage/state.vscdb",
+    "/application support/windsurf/user/workspacestorage",
+    "/application support/trae/user/globalstorage/state.vscdb",
+    "/application support/trae/user/workspacestorage",
+    "/application support/kiro/user/globalstorage/state.vscdb",
+    "/application support/kiro/user/workspacestorage",
+    "/.workbuddy",
+    "/.workbuddy-ai",
+    "/application support/codebuddyextension",
+    "/.openclaw/agents",
+    "/.openclaw/memory",
+    "/.openclaw/workspace",
+    "/.openclaw/identity",
+    "/.qoder-cn/session-env",
+    "/.qoder-cn/sessions",
+    "/.qoder/session-env",
+    "/.qoder/sessions",
+    "/saoudrizwan.claude-dev/tasks",
+    "/rooveterinaryinc.roo-cline/tasks",
+    "/.local/share/opencode",
+    "/.opencode/sessions",
+    "/application support/cherrystudio",
     "/.ssh",
     "/.gnupg",
     "/keychains",
+];
+
+/// Explicit rebuildable cache/log subdirectories allowed even inside an agent's root folder.
+const EXPLICIT_SAFE_SUBPATHS: &[&str] = &[
+    "/user/globalstorage/state.vscdb.backup",
+    "/.workbuddy/logs",
+    "/.workbuddy/cache",
+    "/.workbuddy/tmp",
+    "/.workbuddy-ai/logs",
+    "/.workbuddy-ai/cache",
+    "/.workbuddy-ai/tmp",
+    "/application support/cherrystudio/cache",
+    "/application support/cherrystudio/code cache",
+    "/application support/cherrystudio/gpucache",
+    "/application support/cherrystudio/logs",
 ];
 
 /// Normalize path to lowercase forward-slash form for boundary-safe matching.
@@ -49,13 +88,20 @@ fn normalize_path(path: &Path) -> String {
 /// Returns true if the given path falls inside a Session-Sacred / protected area.
 pub fn is_session_sacred(path: &Path) -> bool {
     let norm = normalize_path(path);
-    // Allow trashing legacy Cursor `state.vscdb.backup` while keeping `state.vscdb` (+ WAL/SHM) strictly sacred.
-    if norm.ends_with("/application support/cursor/user/globalstorage/state.vscdb.backup") {
+    if EXPLICIT_SAFE_SUBPATHS
+        .iter()
+        .any(|allowed| norm.ends_with(allowed) || norm.contains(&format!("{allowed}/")))
+    {
         return false;
     }
-    SACRED_PATH_MARKERS
+    if SACRED_PATH_MARKERS
         .iter()
         .any(|marker| norm.contains(marker))
+    {
+        return true;
+    }
+    // Also honor user-configured custom protected paths in `~/.config/agentdiet/providers.json`.
+    crate::custom::is_custom_protected(&norm)
 }
 
 /// Mechanically block any deletion attempt against a Session-Sacred path.
@@ -231,6 +277,15 @@ mod tests {
             "/Users/alice/.claude/projects/demo/chat.jsonl",
             "/Users/alice/.claude-mem/memory.db",
             "/Users/alice/Library/Application Support/Cursor/User/globalStorage/state.vscdb",
+            "/Users/alice/Library/Application Support/Antigravity/User/globalStorage/state.vscdb",
+            "/Users/alice/Library/Application Support/Windsurf/User/globalStorage/state.vscdb",
+            "/Users/alice/Library/Application Support/Trae/User/globalStorage/state.vscdb",
+            "/Users/alice/Library/Application Support/Kiro/User/globalStorage/state.vscdb",
+            "/Users/alice/.workbuddy/memory.db",
+            "/Users/alice/.workbuddy-ai/sessions/chat.json",
+            "/Users/alice/.openclaw/agents/main/chat.jsonl",
+            "/Users/alice/.qoder-cn/sessions/t1.jsonl",
+            "/Users/alice/.local/share/opencode/storage/session.json",
         ];
         for p in protected {
             assert!(
@@ -247,6 +302,9 @@ mod tests {
             "/Users/alice/.codex/.tmp",
             "/Users/alice/.claude/shell-snapshots",
             "/Users/alice/Library/Caches/antigravity-updater",
+            "/Users/alice/.workbuddy/logs",
+            "/Users/alice/.openclaw/logs",
+            "/Users/alice/Library/Application Support/Windsurf/User/globalStorage/state.vscdb.backup",
         ];
         for p in safe {
             assert!(

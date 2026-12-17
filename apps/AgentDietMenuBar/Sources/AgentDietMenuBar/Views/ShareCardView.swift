@@ -9,7 +9,9 @@ struct ShareCardView: View {
     let lang: AppLanguage
 
     private var l: L10n { L10n(lang: lang) }
-    private var isCursor: Bool { report.provider == "cursor" }
+    private var isCursor: Bool {
+        ["cursor", "windsurf", "trae", "kiro"].contains(report.provider)
+    }
 
     var body: some View {
         ZStack {
@@ -40,19 +42,27 @@ struct ShareCardView: View {
             VStack(alignment: .leading, spacing: 18) {
                 // Top brand row
                 HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.blue, Color.cyan],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
+                    if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+                       let nsImg = NSImage(contentsOf: iconURL) {
+                        Image(nsImage: nsImg)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 36, height: 36)
+                    } else {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.blue, Color.cyan],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
                                 )
-                            )
-                            .frame(width: 34, height: 34)
-                        Image(systemName: "scalemass.fill")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                            Image(systemName: "scalemass.fill")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         Text("AgentDiet")
@@ -160,7 +170,11 @@ struct ShareCardView: View {
     private var providerBadgeTitle: String {
         switch report.provider {
         case "claude": return "Claude Code · \(report.mode)"
+        case "antigravity": return "Antigravity · \(report.mode)"
         case "cursor": return "Cursor · VACUUM"
+        case "windsurf": return "Windsurf · VACUUM"
+        case "trae": return "Trae · VACUUM"
+        case "kiro": return "Kiro · VACUUM"
         default: return "Codex · \(report.mode)"
         }
     }

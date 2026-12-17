@@ -43,7 +43,7 @@ struct DietTab: View {
     private var providerPicker: some View {
         Picker("Target Agent", selection: $state.provider) {
             ForEach(CompactProvider.allCases) { p in
-                Text(p.displayName).tag(p)
+                Text(p.shortName).tag(p)
             }
         }
         .pickerStyle(.segmented)
@@ -151,13 +151,13 @@ struct DietTab: View {
             .toggleStyle(.switch)
             .controlSize(.mini)
 
-            if state.provider == .codex {
+            if state.provider == .codex || state.provider == .antigravity {
                 Toggle(isOn: $state.includeSqlite) {
                     HStack(spacing: 5) {
                         Image(systemName: "cylinder.split.1x2")
                             .foregroundStyle(.purple)
                             .font(.system(size: 11))
-                        Text(l.toggleSqlite)
+                        Text(l.toggleSqlite(for: state.provider))
                             .font(.system(size: 11))
                     }
                 }

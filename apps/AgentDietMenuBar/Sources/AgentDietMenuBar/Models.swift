@@ -78,6 +78,7 @@ struct AuditReport: Codable, Sendable {
 enum CompactProvider: String, CaseIterable, Identifiable, Sendable {
     case codex
     case claude
+    case antigravity
     case cursor
 
     var id: String { rawValue }
@@ -85,6 +86,16 @@ enum CompactProvider: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .codex: return "Codex"
         case .claude: return "Claude Code"
+        case .antigravity: return "Antigravity"
+        case .cursor: return "Cursor"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .codex: return "Codex"
+        case .claude: return "Claude"
+        case .antigravity: return "Antigravity"
         case .cursor: return "Cursor"
         }
     }
@@ -251,6 +262,7 @@ enum DemoFixtures {
         let codexSessBytes: UInt64 = afterDiet ? UInt64(4.31 * Double(gb)) : UInt64(31.59 * Double(gb))
         let codexDbBytes: UInt64 = afterDiet ? UInt64(1.42 * Double(gb)) : UInt64(5.93 * Double(gb))
         let claudeBytes: UInt64 = afterDiet ? UInt64(0.38 * Double(gb)) : UInt64(4.85 * Double(gb))
+        let agBrainBytes: UInt64 = afterDiet ? UInt64(0.28 * Double(gb)) : UInt64(3.48 * Double(gb))
         let cursorBytes: UInt64 = afterDiet ? UInt64(0.56 * Double(gb)) : UInt64(2.14 * Double(gb))
 
         let findings: [Finding] = [
@@ -286,6 +298,28 @@ enum DemoFixtures {
                 action: .compactSessionMedia,
                 reason: "Playwright MCP screenshots & progress snapshots — user-pasted images locked untouched.",
                 evidence: ["142 .jsonl sessions · Session-Sacred guard"]
+            ),
+            Finding(
+                id: "antigravity:brain",
+                provider: "antigravity",
+                label: "Antigravity Brain & Artifacts (Session-Sacred)",
+                path: "~/.gemini/antigravity/brain",
+                physicalBytes: agBrainBytes,
+                tier: .protected,
+                action: .compactSessionMedia,
+                reason: "Transcripts & artifacts NEVER deleted; auto browser screenshots losslessly compactable.",
+                evidence: ["2,996 auto screenshots · 202 user artifacts locked"]
+            ),
+            Finding(
+                id: "workbuddy:home",
+                provider: "workbuddy",
+                label: "WorkBuddy Sessions & Config (Session-Sacred)",
+                path: "~/.workbuddy",
+                physicalBytes: UInt64(480 * Double(mb)),
+                tier: .protected,
+                action: .neverDelete,
+                reason: "WorkBuddy conversation state & skills — mechanically protected.",
+                evidence: ["Session-Sacred guard"]
             ),
             Finding(
                 id: "cursor:state_vscdb",
@@ -414,8 +448,10 @@ enum DemoFixtures {
             }
             let comp = UInt64(Double(orig) * ratio)
             let sqliteBefore = UInt64(5.93 * Double(gb))
-            let sqliteAfter = dryRun ? sqliteBefore : UInt64(1.42 * Double(gb))
-            let saved = (orig - comp) + (sqliteBefore - sqliteAfter)
+            let sqliteAfter = UInt64(1.42 * Double(gb))
+            let totalOrig = orig + sqliteBefore
+            let totalComp = comp + sqliteAfter
+            let saved = totalOrig - totalComp
             return CompactReport(
                 provider: "codex",
                 mode: mode.rawValue,
@@ -425,8 +461,8 @@ enum DemoFixtures {
                 filesScanned: olderThan14d ? 841 : 1669,
                 filesSkippedRecent: olderThan14d ? 1701 : 0,
                 filesModified: olderThan14d ? 832 : 1283,
-                originalBytes: orig,
-                compactedBytes: comp,
+                originalBytes: totalOrig,
+                compactedBytes: totalComp,
                 bytesSaved: saved,
                 userImagesPreserved: olderThan14d ? 1272 : 2287,
                 compactedImagesStripped: olderThan14d ? 32056 : 71983,
@@ -521,6 +557,49 @@ enum DemoFixtures {
                         userImagesPreserved: 9,
                         compactedImagesStripped: 240,
                         agentImagesCompacted: 78,
+                        lineageRemapped: nil,
+                        textHashVerified: true,
+                        modified: true
+                    ),
+                ]
+            )
+        case .antigravity:
+            let orig: UInt64 = UInt64(1.24 * Double(gb))
+            let comp: UInt64 = mode == .stripAgent ? UInt64(0.11 * Double(gb)) : UInt64(0.28 * Double(gb))
+            return CompactReport(
+                provider: "antigravity",
+                mode: mode.rawValue,
+                dryRun: dryRun,
+                preserveUserImages: true,
+                olderThanDays: olderThan14d ? 14 : nil,
+                filesScanned: 2996,
+                filesSkippedRecent: olderThan14d ? 412 : 0,
+                filesModified: olderThan14d ? 2382 : 2794,
+                originalBytes: orig,
+                compactedBytes: comp,
+                bytesSaved: orig - comp,
+                userImagesPreserved: 202,
+                compactedImagesStripped: mode == .stripAgent ? 1858 : 0,
+                agentImagesCompacted: mode == .stripAgent ? 936 : 2794,
+                sqliteBeforeBytes: UInt64(340 * Double(mb)),
+                sqliteAfterBytes: UInt64(210 * Double(mb)),
+                sqliteRowsCompacted: 31200,
+                sqliteProjectionUpdated: 0,
+                backupManifest: !dryRun ? "~/.gemini/antigravity/.agentdiet-backups/demo/restore_manifest.json" : nil,
+                archiveManifest: nil,
+                archiveUniqueBlobs: 0,
+                archiveBlobBytes: 0,
+                outcomes: [
+                    FileCompactOutcome(
+                        path: "brain/conv-e2e/browser_sandbox/click_feedback_042.png",
+                        originalBytes: 1840 * 1024,
+                        compactedBytes: 196 * 1024,
+                        imagesTotal: 1,
+                        imagesUnique: 1,
+                        rawB64Images: 0,
+                        userImagesPreserved: 0,
+                        compactedImagesStripped: 0,
+                        agentImagesCompacted: 1,
                         lineageRemapped: nil,
                         textHashVerified: true,
                         modified: true

@@ -1,6 +1,6 @@
 ---
 name: agentdiet
-description: Session-Sacred AI Coding Agent storage audit & lossless session compaction for Codex, Claude Code, Cursor, Antigravity, and git worktrees. Trigger when the user asks to check AI agent disk usage, shrink ~/.codex or ~/.claude sessions without losing chat history, inspect dirty worktrees, or restore from an agentdiet backup/archive.
+description: Session-Sacred AI Coding Agent storage audit & lossless session compaction for Codex, Claude Code, Antigravity, Cursor, WorkBuddy, OpenClaw, Qoder, Windsurf, Trae, Kiro, Cline/Roo Code, OpenCode, Cherry Studio, custom providers, and git worktrees. Trigger when the user asks to check AI agent disk usage, shrink ~/.codex / ~/.claude / ~/.gemini/antigravity sessions without losing chat history, VACUUM IDE state.vscdb, inspect dirty worktrees, or restore from an agentdiet backup/archive.
 ---
 
 # AgentDiet Skill
@@ -9,9 +9,9 @@ Use the local `agentdiet` Rust CLI (never ad-hoc `rm -rf` or handwritten JSONL s
 
 ## Hard Rules (Session-Sacred)
 
-1. **NEVER delete** `~/.codex/sessions`, `~/.codex/archived_sessions`, `~/.codex/thread_history*`, `~/.claude/projects`, `~/.gemini/antigravity/conversations`, `~/.gemini/antigravity/brain`, or Cursor `state.vscdb`.
-2. **Always run dry-run first** (`agentdiet audit` / `agentdiet compact codex` / `agentdiet compact claude` without `--apply`) and present the projected savings + breakdown to the user before asking for confirmation.
-3. **Never pass `--apply` without explicit user confirmation** and confirming the target app (Codex / Claude Code) has been quit.
+1. **NEVER delete** `~/.codex/sessions`, `~/.codex/archived_sessions`, `~/.codex/thread_history*`, `~/.claude/projects`, `~/.gemini/antigravity/conversations`, `~/.gemini/antigravity/brain`, `~/.workbuddy`, `~/.openclaw/agents`, `~/.qoder*/sessions`, IDE `User/globalStorage/state.vscdb` (Cursor / Antigravity / Windsurf / Trae / Kiro), Cline/Roo `tasks`, OpenCode, Cherry Studio, or any path marked `protected` in `~/.config/agentdiet/providers.json`.
+2. **Always run dry-run first** (`agentdiet audit` / `agentdiet compact codex|claude|antigravity|cursor|windsurf|trae|kiro` without `--apply`) and present the projected savings + breakdown to the user before asking for confirmation.
+3. **Never pass `--apply` without explicit user confirmation** and confirming the target app has been quit.
 
 ## Standard Workflow
 
@@ -24,6 +24,8 @@ Use the local `agentdiet` Rust CLI (never ad-hoc `rm -rf` or handwritten JSONL s
    ```bash
    agentdiet compact codex --include-sqlite
    agentdiet compact claude
+   agentdiet compact antigravity --include-sqlite
+   agentdiet compact cursor   # also supports: windsurf, trae, kiro
    ```
    Offer the 3 tiers clearly:
    - `smart` (default): keep user-pasted screenshots 100% original, 1×1 strip `compacted`/`progress` duplicates, thumbnail agent screenshots.

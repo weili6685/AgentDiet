@@ -104,7 +104,7 @@ struct CLIRunner: Sendable {
             if let days = olderThanDays, days > 0 {
                 args += ["--older-than-days", "\(days)"]
             }
-            if provider == .codex && includeSqlite {
+            if (provider == .codex || provider == .antigravity) && includeSqlite {
                 args.append("--include-sqlite")
             }
             if mode == .archive, let ad = archiveDir, !ad.isEmpty {
@@ -137,7 +137,7 @@ struct CLIRunner: Sendable {
             ?? "Restored."
     }
 
-    /// Scan local ~/.codex and ~/.claude backup/archive directories for restore manifests.
+    /// Scan local agent backup/archive directories for restore manifests.
     static func discoverLocalManifests() -> [ManifestRecord] {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
@@ -146,9 +146,31 @@ struct CLIRunner: Sendable {
             (home.appendingPathComponent(".codex/.agentdiet-archive"), "codex", .pixelArchive),
             (home.appendingPathComponent(".claude/.agentdiet-backups"), "claude", .backup),
             (home.appendingPathComponent(".claude/.agentdiet-archive"), "claude", .pixelArchive),
+            (home.appendingPathComponent(".gemini/antigravity/.agentdiet-backups"), "antigravity", .backup),
+            (home.appendingPathComponent(".gemini/antigravity/.agentdiet-archive"), "antigravity", .pixelArchive),
             (
                 home.appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/.agentdiet-backups"),
                 "cursor",
+                .backup
+            ),
+            (
+                home.appendingPathComponent("Library/Application Support/Antigravity/User/globalStorage/.agentdiet-backups"),
+                "antigravity",
+                .backup
+            ),
+            (
+                home.appendingPathComponent("Library/Application Support/Windsurf/User/globalStorage/.agentdiet-backups"),
+                "windsurf",
+                .backup
+            ),
+            (
+                home.appendingPathComponent("Library/Application Support/Trae/User/globalStorage/.agentdiet-backups"),
+                "trae",
+                .backup
+            ),
+            (
+                home.appendingPathComponent("Library/Application Support/Kiro/User/globalStorage/.agentdiet-backups"),
+                "kiro",
                 .backup
             ),
         ]
@@ -161,9 +183,12 @@ struct CLIRunner: Sendable {
                 options: [.skipsHiddenFiles]
             ) else { continue }
             for dir in subdirs {
-                let fileName = kind == .backup ? "restore_manifest.json" : "archive_manifest.json"
-                let manifestURL = dir.appendingPathComponent(fileName)
-                guard fm.fileExists(atPath: manifestURL.path),
+                let candidates = kind == .backup
+                    ? ["restore_manifest.json"]
+                    : ["archive_manifest.json", "restore_manifest.json"]
+                guard let manifestURL = candidates
+                    .map({ dir.appendingPathComponent($0) })
+                    .first(where: { fm.fileExists(atPath: $0.path) }),
                       let data = try? Data(contentsOf: manifestURL),
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                 else { continue }

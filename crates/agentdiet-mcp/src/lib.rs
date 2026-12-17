@@ -1,3 +1,4 @@
+use agentdiet_core::antigravity::compact_antigravity;
 use agentdiet_core::claude::compact_claude;
 use agentdiet_core::codex::compact_codex;
 use agentdiet_core::cursor::compact_cursor;
@@ -114,7 +115,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "audit_agent_storage",
-            "description": "Run a read-only Session-Sacred audit across Codex, Claude Code, Antigravity, Cursor, AI caches, and linked git worktrees. Categorizes items into protected (never delete), safe (trashable caches), and review. Never modifies disk.",
+            "description": "Run a read-only Session-Sacred audit across Codex, Claude Code, Antigravity, Cursor, WorkBuddy/CodeBuddy, OpenClaw, Qoder, Windsurf, Trae, Kiro, Cline/Roo Code, OpenCode, Cherry Studio, user-configured providers (~/.config/agentdiet/providers.json), AI caches, and linked git worktrees. Categorizes items into protected (never delete), safe (trashable caches), and review. Never modifies disk.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -253,6 +254,55 @@ fn tool_definitions() -> Value {
                 },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "propose_antigravity_compaction",
+            "description": "Run a strictly DRY-RUN lossless compaction simulation on Antigravity brain screenshots (~/.gemini/antigravity/brain/**) and optional state.vscdb VACUUM. Never touches conversations, transcripts, or Markdown artifacts; keeps user artifact images untouched by default. Outputs projected savings and exact CLI command. Never modifies disk.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "antigravity_dir": {
+                        "type": "string",
+                        "description": "Optional path to ~/.gemini/antigravity or $HOME (defaults to $HOME)."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["smart", "strip_agent", "archive"],
+                        "description": "3-tier policy: 'smart' (default: quantize/resize auto-agent PNG/JPG screenshots), 'strip_agent' (1x1 strip auto-agent PNGs), or 'archive'."
+                    },
+                    "preserve_user_images": {
+                        "type": "boolean",
+                        "description": "Keep non-auto artifact images 100% original pixels untouched (default true)."
+                    },
+                    "older_than_days": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Only compact screenshots older than N days."
+                    },
+                    "max_dim": {
+                        "type": "integer",
+                        "minimum": 128,
+                        "maximum": 2048,
+                        "description": "Max image dimension in pixels (default 1024)."
+                    },
+                    "jpeg_quality": {
+                        "type": "integer",
+                        "minimum": 30,
+                        "maximum": 95,
+                        "description": "JPEG quality for JPEG screenshots (default 72)."
+                    },
+                    "min_kb": {
+                        "type": "integer",
+                        "minimum": 16,
+                        "description": "Skip image files smaller than this size in KB (default 150)."
+                    },
+                    "include_sqlite": {
+                        "type": "boolean",
+                        "description": "Whether to also estimate Antigravity state.vscdb VACUUM savings (default false)."
+                    }
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -264,6 +314,7 @@ fn dispatch_tool(name: &str, args: &Value) -> Value {
         "propose_codex_compaction" => tool_propose_codex_compaction(args),
         "propose_claude_compaction" => tool_propose_claude_compaction(args),
         "propose_cursor_compaction" => tool_propose_cursor_compaction(args),
+        "propose_antigravity_compaction" => tool_propose_antigravity_compaction(args),
         _ => tool_error(&format!("Unknown tool: {name}")),
     }
 }
@@ -532,6 +583,97 @@ fn tool_propose_cursor_compaction(args: &Value) -> Value {
     }
 }
 
+fn tool_propose_antigravity_compaction(args: &Value) -> Value {
+    let target = match args.get("antigravity_dir").and_then(|v| v.as_str()) {
+        Some(p) => PathBuf::from(p),
+        None => match resolve_home(None) {
+            Ok(h) => h,
+            Err(e) => return tool_error(&e),
+        },
+    };
+    let mode = match args.get("mode").and_then(|v| v.as_str()) {
+        Some("strip_agent") | Some("strip-agent") => CompactMode::StripAgent,
+        Some("archive") => CompactMode::Archive,
+        _ => CompactMode::Smart,
+    };
+    let preserve_user_images = args
+        .get("preserve_user_images")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let older_than_days = args.get("older_than_days").and_then(|v| v.as_u64());
+    let max_dim = args
+        .get("max_dim")
+        .and_then(|v| v.as_u64())
+        .map(|n| n.clamp(128, 2048) as u32)
+        .unwrap_or(1024);
+    let jpeg_quality = args
+        .get("jpeg_quality")
+        .and_then(|v| v.as_u64())
+        .map(|n| n.clamp(30, 95) as u8)
+        .unwrap_or(72);
+    let min_kb = args.get("min_kb").and_then(|v| v.as_u64()).unwrap_or(150);
+    let include_sqlite = args
+        .get("include_sqlite")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    // HARD INVARIANT: MCP can NEVER pass `dry_run: false`.
+    let opts = CompactOptions {
+        mode,
+        max_dim,
+        jpeg_quality,
+        dry_run: true,
+        include_sqlite,
+        backup_dir: None,
+        archive_dir: None,
+        min_file_bytes: min_kb.saturating_mul(1024),
+        allow_while_running: true,
+        preserve_user_images,
+        older_than_days,
+    };
+
+    match compact_antigravity(&target, &opts) {
+        Ok(report) => {
+            let mode_flag = match mode {
+                CompactMode::Smart => "smart",
+                CompactMode::StripAgent => "strip-agent",
+                CompactMode::Archive => "archive",
+            };
+            let sqlite_flag = if include_sqlite {
+                " --include-sqlite"
+            } else {
+                ""
+            };
+            let user_flag = if preserve_user_images {
+                ""
+            } else {
+                " --no-preserve-user-images"
+            };
+            let age_flag = older_than_days
+                .map(|d| format!(" --older-than-days {d}"))
+                .unwrap_or_default();
+            let cli_cmd = format!(
+                "agentdiet compact antigravity --mode {mode_flag} --max-dim {max_dim} --quality {jpeg_quality} --min-kb {min_kb}{user_flag}{age_flag}{sqlite_flag} --apply"
+            );
+            let pct = if report.original_bytes > 0 {
+                (report.bytes_saved as f64 / report.original_bytes as f64) * 100.0
+            } else {
+                0.0
+            };
+            let payload = json!({
+                "dry_run": true,
+                "safety_note": "No files were modified. Run the CLI command below to compact Antigravity brain screenshots with atomic SHA-256 backup (conversations & transcripts untouched).",
+                "projected_savings": format_bytes(report.bytes_saved),
+                "projected_reduction_pct": format!("{pct:.1}%"),
+                "recommended_cli_command": cli_cmd,
+                "report": report
+            });
+            tool_ok_json(&payload)
+        }
+        Err(e) => tool_error(&format!("Antigravity compaction dry-run failed: {e}")),
+    }
+}
+
 fn tool_ok_json(payload: &Value) -> Value {
     let text = serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string());
     json!({
@@ -597,13 +739,14 @@ mod tests {
         let list_req = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let list_resp = handle_jsonrpc_message(list_req).expect("tools/list returns response");
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 6);
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"audit_agent_storage"));
         assert!(names.contains(&"inspect_worktrees"));
         assert!(names.contains(&"propose_codex_compaction"));
         assert!(names.contains(&"propose_claude_compaction"));
         assert!(names.contains(&"propose_cursor_compaction"));
+        assert!(names.contains(&"propose_antigravity_compaction"));
     }
 
     #[test]
